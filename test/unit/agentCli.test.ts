@@ -194,6 +194,8 @@ test('isPinned per agent', () => {
   assert.equal(isPinned({ agent: 'gjc' }), false);
   assert.equal(isPinned({ agent: 'antigravity' }), false);
   assert.equal(isPinned({ agent: 'antigravity', isAntigravityResume: true }), true);
+  // v3.34.0: a fresh agy tab is pinned once its reader watch finds the conversation.
+  assert.equal(isPinned({ agent: 'antigravity', _agyPinned: true }), true);
 });
 
 test('session: a closed tab is an error', () => {

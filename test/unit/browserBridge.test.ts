@@ -189,15 +189,16 @@ test('tabs opened for outside text: every agent trust flag is gated on noPermiss
     assert.ok(reads.length >= 5, reads.join('\n'));
     for (const line of reads) assert.ok(line.includes(guard), line);
   }
-  assert.match(create, /noPermissionBypass,\n/); // kept on the entry
+  assert.match(create, /noPermissionBypass,\r?\n/); // kept on the entry (CRLF on an autocrlf checkout)
   // Over the agents' own settings too.
   assert.ok(create.includes("...(noPermissionBypass ? ['--permission-mode', 'default'] : [])"));
   assert.ok(restart.includes("...(entry.noPermissionBypass ? ['--permission-mode', 'default'] : [])"));
   const codexHold = "codexArgs.push('--sandbox', 'workspace-write', '--ask-for-approval', 'on-request');";
   assert.ok(create.includes(`if (noPermissionBypass) ${codexHold}`));
   assert.ok(restart.includes(`if (entry.noPermissionBypass) ${codexHold}`));
-  // Real ids found after spawn are remembered when found, not only on close.
-  assert.equal(create.split('if (entry.noPermissionBypass) rememberNoBypassSession(state.context, fresh.sessionId);').length - 1, 4);
+  // Real ids found after spawn are remembered when found, not only on close
+  // (kiro, codex, grok, gjc, antigravity).
+  assert.equal(create.split('if (entry.noPermissionBypass) rememberNoBypassSession(state.context, fresh.sessionId);').length - 1, 5);
   // Remembered by session id, and checked whenever a session is opened.
   assert.ok(create.includes('isNoBypassSession(context, session.sessionId)'));
   assert.ok(create.includes('if (noPermissionBypass) rememberNoBypassSession(context, sessionId);'));

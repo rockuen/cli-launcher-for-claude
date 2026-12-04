@@ -183,7 +183,7 @@ module.exports = {
 
   // ── handoff command (activation.js) ─────────────────────────────
   handoffNoActiveTab: 'CLI Launcher: No active tab to hand off.',
-  handoffAgyUnsupported: 'CLI Launcher: Antigravity sessions cannot be a handoff source yet (conversation extraction) — hand off from a Claude/Kiro session.',
+  handoffAgyPending: 'CLI Launcher: this Antigravity tab has no conversation yet — hand off after its first reply.',
   handoffNoSessionPath: 'CLI Launcher: Session file path not found.',
   handoffExtractFail: 'CLI Launcher: Conversation extraction failed — ',
   handoffNoMessages: 'CLI Launcher: No conversation to hand off.',

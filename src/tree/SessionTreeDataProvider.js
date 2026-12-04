@@ -912,15 +912,15 @@ class SessionTreeDataProvider {
 
   // Antigravity Sessions — used by the dedicated 'Antigravity Sessions' view
   // (agentMode 'antigravity'). Root children are the workspace's agy
-  // conversations, parsed from ~/.gemini/antigravity-cli/history.jsonl
-  // (listAntigravitySessions) and filtered to the current cwd, newest first.
+  // conversations that this machine can resume — conversations/<id>.db, with
+  // title / cwd / time from agy's conversation_summaries.db
+  // (listAntigravitySessions) — filtered to the current cwd, newest first.
   // Mirrors _buildKiroSessions: each conversation is one leaf keyed by its
-  // conversationId, labelled by the launcher rename store → agy display title →
+  // conversationId, labelled by the launcher rename store → agy title →
   // id prefix. Click → resume via `agy --conversation <id>` (the resumeSession
-  // command's antigravity branch). No reader pane in Phase 1 — agy stores the
-  // transcript as protobuf-in-SQLite (getSessionJsonlPath returns null), so the
-  // reader is gated off until a later phase. Returns [] with no conversations
-  // (view hidden via antigravityAvailable when agy isn't installed/enabled).
+  // command's antigravity branch); the reader reads its brain/<id>/ transcript.
+  // Returns [] with no conversations (view hidden via antigravityAvailable when
+  // agy isn't installed/enabled).
   _buildAntigravitySessions() {
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
     if (!cwd) return [];
@@ -951,8 +951,8 @@ class SessionTreeDataProvider {
       mtimeMap.set(s.sessionId, mtime);
     }
 
-    // Same custom-groups + Recent Sessions builder as kiro (no Trash — agy's
-    // history.jsonl is an append-only log, not per-session files to move).
+    // Same custom-groups + Recent Sessions builder as kiro (Trash moves the
+    // conversation's .db and brain/<id>/ — trashAgentSession).
     return this._buildAgentGroups(itemMap, mtimeMap);
   }
 

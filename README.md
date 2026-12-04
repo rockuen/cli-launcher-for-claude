@@ -53,7 +53,7 @@ A little more:
 - **The CLI as-is, with conveniences on top** — every feature of each CLI stays 100% intact. The launcher only layers the friction-fixers on top; it never hides or replaces anything.
 - **Five agents, one panel** — run Claude / Codex / Grok / Kiro / Antigravity in the same Webview tab. Each agent gets its own sessions view, and each tab wears its agent's color.
 - **Session tree + groups** — give each session a title and bucket related ones into groups/folders. Re-open an archived session from the tree to pick up where you left off.
-- **Reader-Live** — watch the running conversation as markdown — code blocks, quotes, tables all rendered — side by side with the xterm.js terminal in a split layout. (Antigravity excepted — see "The five agents".)
+- **Reader-Live** — watch the running conversation as markdown — code blocks, quotes, tables all rendered — side by side with the xterm.js terminal in a split layout.
 - **Status + notifications** — a tab and its panel border **glow yellow** while a response is in flight and turn **green** when it's done, plus a desktop notification so you notice from another window.
 - **Hand-off** — pass one agent's conversation context to another. "Did this much with Claude, now continue with Codex."
 - **Repo Sync** — auto commit + push on workspace changes; the device name is stamped into the commit message.
@@ -70,11 +70,11 @@ cli-launcher wraps five AI coding CLIs the same way. Each one stores sessions di
 | **Codex** (OpenAI) | `codex` | ✅ markdown | slate | `--dangerously-bypass-approvals-and-sandbox` |
 | **Grok** (xAI) | `grok` | ✅ markdown | green | `--always-approve` |
 | **Kiro** | `kiro-cli` | ✅ markdown (incl. tool-use) | purple | `--trust-all-tools` |
-| **Antigravity** (Google) | `agy` | ❌ (terminal-only) | azure | `--dangerously-skip-permissions` |
+| **Antigravity** (Google) | `agy` | ✅ markdown (requests, replies, tool names) | azure | `--dangerously-skip-permissions` |
 
 - **Only Claude is enabled by default.** Turn the rest on under **Settings → Agent**; whichever ones are actually installed then show up in the new-session picker and the sidebar sessions view.
 - **Tabs take their agent's color automatically** (Auto theme). The terminal output colors are left alone — only the bottom input area's tone changes — so you can tell which agent you're in at a glance while output stays consistent. You can also pin one color everywhere.
-- **Only Antigravity has no reader.** `agy` stores its conversations as protobuf-in-SQLite, which can't be unpacked into markdown, so Antigravity tabs open terminal-only. Hand-off *to* Antigravity works (the context is injected into the prompt), but handing off *from* it doesn't — there's no readable transcript to carry over.
+- **Antigravity's reader reads the transcript `agy` writes** (`brain/<id>/.system_generated/logs/transcript_full.jsonl`): your requests, its replies, and the names of the tools it ran. Each tab keeps its own conversation id, so a restart or a restored editor resumes that conversation with `--conversation <id>`, and hand-off works both ways.
 - Each permission toggle is that agent's "don't ask, just run" mode. Use it only on trusted work; all of them are off by default.
 
 ## Why I built it
@@ -102,7 +102,7 @@ Reaching into a reply to grab a file path by hand got old, so file/URL/folder me
 ## Features
 
 - **Per-agent session views** — a sidebar tree for each of Claude / Codex / Grok / Kiro / Antigravity. Groups, folders (nested up to 3 levels), drag-and-drop, rename, trash. Recent Sessions is split by period (Today, Yesterday, Previous 7 / 30 days, then by month), so every ungrouped session stays reachable.
-- **Reader-Live** — the running conversation as markdown, split-pane or standalone, with a branded welcome screen for empty sessions. (Antigravity excepted.)
+- **Reader-Live** — the running conversation as markdown, split-pane or standalone, with a branded welcome screen for empty sessions.
 - **Customizable reader sender names** — set the name shown for "you" (global) and a per-agent AI name in Settings.
 - **Status-aware tabs** — idle / running / done / error / needs-attention. Interactive prompts (`[Y/n]`, menus) skip the 7-second threshold and fire needs-attention + a desktop notification immediately. A tab that needs you while you are on another one blinks its icon green ↔ gray; the title stays as it is, so the other tabs do not move.
 - **Agent themes** — the input area's tone follows the agent (Auto); pin one tone if you prefer.
@@ -191,7 +191,7 @@ every device automatically.
 ## One honest note
 
 - **The HUD works best with OMC (oh-my-claudecode) installed**, because it reads the usage cache OMC produces. Everything else (TUI / Reader / Repo Sync / multiple agents) works without OMC; only the HUD stays empty.
-- **Antigravity has no reader.** Its conversations are protobuf-in-SQLite and can't be rendered as markdown, so it runs terminal-only and hand-off is receive-only.
+- **The Antigravity session list reads agy's index with Node's built-in SQLite.** In an editor whose Node lacks it, or where the index file is missing, the list comes from agy's prompt history instead, and a conversation shows up there from its second prompt.
 - **Multi-account switching is Claude-only for now.** Tokens live in the Keychain on macOS and in a file elsewhere.
 
 ## Closing

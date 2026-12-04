@@ -52,7 +52,7 @@ Claude Code가 좋아서 매일 쓴다. 그러다 Codex도, Grok도, Kiro도, An
 - **CLI 그대로 + 위에 얹는 편의** — 각 CLI의 모든 기능은 100% 그대로 살아있다. 그 위에 자주 부딪히는 마찰만 얹는다. 무언가를 가리거나 대체하지 않는다.
 - **다섯 개의 에이전트, 한 패널** — Claude / Codex / Grok / Kiro / Antigravity를 같은 Webview 탭에서 띄운다. 에이전트마다 세션 뷰가 따로 있고, 탭은 자기 에이전트 색을 띤다.
 - **세션 트리 + 그룹** — 세션마다 제목을 직접 붙이고, 관련된 세션끼리 그룹/폴더로 묶어 보관. 보관해둔 세션은 트리에서 골라 다시 불러와 이어 작업할 수 있다.
-- **Reader-Live** — 진행 중인 대화를 markdown으로 같이 본다. 코드 블록, 인용, 표가 그대로 렌더링. xterm.js 터미널과 split layout으로 동시에. (Antigravity만 예외 — 아래 "다섯 개의 에이전트"에서 설명.)
+- **Reader-Live** — 진행 중인 대화를 markdown으로 같이 본다. 코드 블록, 인용, 표가 그대로 렌더링. xterm.js 터미널과 split layout으로 동시에.
 - **상태 + 알림** — 응답이 진행 중이면 탭과 패널 테두리가 **노란색으로 글로우**, 끝나면 **초록색**으로 바뀐다. 시스템 알림도 같이 띄워서 다른 일 하다가도 자연스럽게 알아챈다.
 - **핸드오프** — 한 에이전트의 대화 맥락을 다른 에이전트에게 넘긴다. "여기까지 Claude랑 했는데 이어서 Codex한테" 같은 흐름.
 - **Repo Sync** — 워크스페이스 변경을 자동 commit + push. 디바이스 이름이 commit 메시지에 박힌다.
@@ -69,11 +69,11 @@ cli-launcher는 다섯 개의 AI 코딩 CLI를 같은 방식으로 감싼다. �
 | **Codex** (OpenAI) | `codex` | ✅ markdown | 슬레이트 | `--dangerously-bypass-approvals-and-sandbox` |
 | **Grok** (xAI) | `grok` | ✅ markdown | 그린 | `--always-approve` |
 | **Kiro** | `kiro-cli` | ✅ markdown (tool-use 포함) | 퍼플 | `--trust-all-tools` |
-| **Antigravity** (Google) | `agy` | ❌ (터미널 전용) | 아주어 | `--dangerously-skip-permissions` |
+| **Antigravity** (Google) | `agy` | ✅ markdown (요청·답변·도구 이름) | 아주어 | `--dangerously-skip-permissions` |
 
 - **기본은 Claude만 켜져 있다.** 나머지는 **설정 → Agent**에서 켜면, 설치돼 있는 것만 새 세션 picker와 사이드바 세션 뷰에 나타난다.
 - **탭은 자기 에이전트 색을 자동으로 띤다** (Auto 테마). 터미널 출력 색은 안 건드리고 하단 입력 영역의 톤만 바뀌어서, 지금 어느 에이전트인지 한눈에 보이면서도 출력은 일관되게 유지된다. 원하면 한 색으로 고정할 수도 있다.
-- **Antigravity만 reader가 없다.** `agy`는 대화를 protobuf-in-SQLite로 저장해서 markdown으로 풀어낼 수가 없다. 그래서 Antigravity 탭은 터미널 단독으로 열린다. 핸드오프도 Antigravity로 *받는* 건 되지만(맥락을 프롬프트에 주입), Antigravity에서 다른 에이전트로 *주는* 건 안 된다 — 대화를 못 읽으니까.
+- **Antigravity reader는 `agy`가 남기는 transcript를 읽는다** (`brain/<id>/.system_generated/logs/transcript_full.jsonl`). 내 요청, 답변, 실행한 도구 이름이 보인다. 탭마다 자기 대화 id를 고정해서, 재시작하거나 에디터를 다시 열면 `--conversation <id>`로 그 대화를 이어 가고, 핸드오프도 양방향으로 된다.
 - 각 권한 토글은 해당 에이전트의 "묻지 말고 실행" 모드다. 신뢰하는 작업에서만 쓰고, 기본은 전부 꺼져 있다.
 
 ## 왜 만들었나
@@ -101,7 +101,7 @@ cli-launcher는 다섯 개의 AI 코딩 CLI를 같은 방식으로 감싼다. �
 ## 주요 기능
 
 - **에이전트별 세션 뷰** — Claude / Codex / Grok / Kiro / Antigravity 각각의 사이드바 트리. 그룹·폴더(최대 3단 중첩)·드래그앤드롭·이름 변경·휴지통. 최근 세션은 기간별(오늘·어제·지난 7일·지난 30일·월별)로 나뉘어 그룹에 안 넣은 세션도 전부 찾아 들어갈 수 있다.
-- **Reader-Live** — 진행 중 대화를 markdown으로. split layout 또는 standalone. 빈 세션엔 브랜디드 환영 화면. (Antigravity 제외)
+- **Reader-Live** — 진행 중 대화를 markdown으로. split layout 또는 standalone. 빈 세션엔 브랜디드 환영 화면.
 - **reader 발신자 이름 커스텀** — reader에 뜨는 "나"의 이름(전역)과 에이전트별 AI 이름을 설정에서 바꾼다.
 - **상태 인식 탭** — idle / running / done / error / needs-attention. 인터랙티브 프롬프트(`[Y/n]`, 메뉴 등)는 7초 임계 무시하고 즉시 needs-attention + 데스크탑 알림. 다른 탭을 보는 동안 확인이 필요해진 탭은 아이콘이 초록 ↔ 회색으로 깜빡인다. 제목은 그대로라 다른 탭이 밀리지 않는다.
 - **에이전트 테마** — 입력 영역 톤이 에이전트를 따라간다(Auto). 한 색 고정도 가능.
@@ -183,7 +183,7 @@ cli-launcher는 다섯 개의 AI 코딩 CLI를 같은 방식으로 감싼다. �
 ## 한 가지 솔직한 노트
 
 - **HUD는 OMC(oh-my-claudecode)가 깔린 환경에서 가장 잘 동작한다.** HUD가 OMC가 가공한 사용량 캐시 파일을 읽기 때문이다. OMC 없이도 나머지(TUI / Reader / Repo Sync / 다중 에이전트)는 다 동작하지만, HUD만은 비어 보인다.
-- **Antigravity는 reader가 없다.** 대화가 protobuf-in-SQLite라서 markdown으로 못 푼다. 터미널 단독으로 쓰고, 핸드오프는 받는 것만 된다.
+- **Antigravity 세션 목록은 Node 내장 SQLite로 agy의 색인을 읽는다.** Node에 이게 없는 에디터나 색인 파일이 없는 곳에서는 agy의 프롬프트 기록으로 목록을 만들고, 그때 대화는 두 번째 프롬프트부터 목록에 나타난다.
 - **다중 계정 전환은 현재 Claude 전용이다.** macOS는 Keychain, 그 외는 파일에서 토큰을 다룬다.
 
 ## 마치며

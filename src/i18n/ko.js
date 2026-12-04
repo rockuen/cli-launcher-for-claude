@@ -182,7 +182,7 @@ module.exports = {
 
   // ── handoff command (activation.js) ─────────────────────────────
   handoffNoActiveTab: 'CLI Launcher: 핸드오프할 활성 탭이 없습니다.',
-  handoffAgyUnsupported: 'CLI Launcher: Antigravity 세션은 아직 핸드오프 소스(대화 추출)를 지원하지 않습니다 — Claude/Kiro 세션에서 핸드오프하세요.',
+  handoffAgyPending: 'CLI Launcher: 이 Antigravity 탭은 아직 대화가 없습니다 — 첫 답변이 나온 뒤 핸드오프하세요.',
   handoffNoSessionPath: 'CLI Launcher: 세션 파일 경로를 찾을 수 없습니다.',
   handoffExtractFail: 'CLI Launcher: 대화 추출 실패 — ',
   handoffNoMessages: 'CLI Launcher: 넘길 대화가 없습니다.',

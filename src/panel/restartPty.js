@@ -5,7 +5,7 @@ const vscode = require('vscode');
 const state = require('../state');
 const { t } = require('../i18n');
 const { resolveClaudeCli, resolveKiroCli, resolveAntigravityCli, resolveCodexCli, resolveGrokCli, resolveGjcCli, resolveChiefCli } = require('../pty/resolveCli');
-const { findCodexSessionPath, findGrokSessionPath, findGrokEventsPath, findGjcSessionPath } = require('../lib/sessionJsonl');
+const { findCodexSessionPath, findGrokSessionPath, findGrokEventsPath, findGjcSessionPath, findAntigravityConversationDb, snapshotAntigravitySessions } = require('../lib/sessionJsonl');
 const { readAgentTurnState } = require('../lib/agentTurnState');
 const { prepareProjectSessionEnvironment } = require('../lib/projectSessions');
 const { clearCodexDaemonPidsFor } = require('../lib/codexDaemonPid');
@@ -75,9 +75,26 @@ function restartPty(entry, panel, context, extensionPath) {
     // agy resume args, same precedence as createPanel: Tree-resume (real agy id)
     // → --conversation <id>; known sessionId (auto-restore) → --continue;
     // neither → [] (fresh session).
+    // Same as createPanel: a pinned conversation that is gone was trashed or
+    // cleaned up; agy would only exit with `conversation "<id>" not found`.
+    if (entry.isAntigravityResume && !findAntigravityConversationDb(entry.sessionId, entry.cwd)) {
+      vscode.window.showWarningMessage(`This Antigravity conversation is not on this machine — it was moved to Trash, cleaned up, or started on another device (${entry.sessionId}).`);
+      entry._restarting = false;
+      return;
+    }
     const agyArgs = entry.isAntigravityResume
       ? ['--conversation', entry.sessionId]
       : (entry.sessionId ? ['--continue'] : []);
+    // Not pinned yet and now continuing the folder's latest conversation: let
+    // the reader's discovery adopt the one agy goes on with (createPanel). The
+    // snapshot and the Enter mark restart with this spawn, so a conversation
+    // the previous run created (and exited before it was pinned) is the one
+    // --continue resumes and the tab adopts once it moves on.
+    if (!entry.isAntigravityResume && entry.sessionId) {
+      entry._agyContinue = true;
+      entry._agyBefore = snapshotAntigravitySessions(entry.cwd);
+      entry._enterSentAt = 0;
+    }
     if (!entry.noPermissionBypass && vscode.workspace.getConfiguration('claudeCodeLauncher').get('antigravity.trustAllTools', false)) {
       agyArgs.push('--dangerously-skip-permissions');
     }

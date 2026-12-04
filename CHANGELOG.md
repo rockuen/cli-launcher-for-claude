@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.34.0] - 2026-12-04
+
+Antigravity tabs get the reader and keep their own conversation across restarts, and the Antigravity session list shows each conversation once, with its own title and folder.
+
+### Fixed
+- **The Antigravity session list showed ghost rows, wrong titles and wrong folders.** It paired the lines of `history.jsonl` with conversation files by rank, but that file holds one line per typed prompt, and a conversation's id only appears from its second prompt. Conversations listed as many times as they had prompts, and titles drifted to other conversations. The list now takes its ids from `conversations/<id>.db` (what `agy --conversation <id>` can resume) and the title, folder and time from agy's own index, `conversation_summaries.db`, read through Node's built-in SQLite. Subagent conversations and those of the Antigravity IDE are left out; a row without a title takes the conversation's first request. Without a usable index — an editor whose Node has no `node:sqlite`, the file missing (e.g. not synced) or unreadable, a row without a folder — the list falls back to the `history.jsonl` lines that carry an id, titled by the transcript's first request and dated by the transcript.
+- The index is opened without writing beside it. A read-only connection to a WAL database with no `-wal` / `-shm` files creates both and leaves them behind (stray files in a synced vault), so unless agy has them open the index is opened as an immutable `file:` URI. Rows agy has just written to its `-wal` are seen while it runs.
+- **A new Antigravity tab pins its own conversation**, as Codex tabs do. The ids that exist when the tab starts are noted; the first new top-level conversation in the tab's folder that no other tab owns becomes the tab's, once the tab has sent Enter (agy creates a conversation at the first prompt, so a tab nobody typed into never takes a sibling tab's). The tab is saved with that id, so a restart or a restored editor resumes it with `--conversation <id>` instead of `--continue` (the folder's latest). A tab saved before this release resumes with `--continue` once and pins the conversation that moves on; a tab restarted before it was pinned takes a new snapshot first. Renaming and handing off no longer adopt the folder's newest conversation.
+- A pinned conversation that is gone (moved to Trash, cleaned up, or started on another device) is reported on restart instead of agy exiting with "not found".
+
+### Added
+- **Antigravity reader.** Antigravity tabs get the reader pane and split layout. It reads `brain/<id>/.system_generated/logs/transcript_full.jsonl` (`transcript.jsonl` when that is missing) and shows the typed requests (only the `<USER_REQUEST>` text, without the metadata blocks agy adds), the replies, and the names of the tools each reply ran. Lines and fields it does not know are skipped. Hand-off *from* an Antigravity tab works now.
+- Moving an Antigravity conversation to Trash takes its `brain/<id>/` folder along with the `.db`.
+- The settings panel offers the reader, split layout and reader name for Antigravity too.
+
+### Tests
+- `antigravitySessions.test.ts` (34, invented fixtures): the listing from the index (subagent / IDE / other-device rows left out, also when history names them; untitled rows; percent-encoded and multi-root `workspace_uris`; drive-letter and cross-OS folder matches; rows still in the `-wal`; no `-wal` / `-shm` created, also next to a `-wal` left without its `-shm`; a corrupt index); the history fallback without `node:sqlite`, without the index file, with an unreadable index, with no table, with a rebuilt index (untitled rows, rows without a folder), and with lines appended after a read; the discovery snapshot and pick for fresh and `--continue` tabs; the transcript path; the parser (requests without metadata, cut requests and cut metadata, tool names, JSON-string tool arguments, unknown steps); the incremental reader; the Enter mark; and the wiring (no reader gate, no newest-conversation adoption, the Enter gate, the restart snapshot and missing-conversation check, Trash taking `brain/<id>/`).
+- `browserBridge.test.ts`: the hold-flag source check reads CRLF checkouts too, and counts the Antigravity id now remembered when found.
+- Checked in a separate VSCodium (its own user data, extensions and agy home; agy 1.5.24): two new agy tabs opened one after the other in one folder each pinned its own conversation within about 5 s, and the reader had the request and the reply. After the tabs were closed, the saved tab list restored each one with `--conversation <its id>` and its own reader. agy 1.5.24 rebuilding a deleted index kept the folders, and the list read it.
+
 ## [3.33.0] - 2026-11-19
 
 Ask about the page you are reading: a browser extension sends it to a new agent tab.

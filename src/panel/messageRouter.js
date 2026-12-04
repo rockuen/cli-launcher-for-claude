@@ -16,7 +16,6 @@ const state = require('../state');
 const { t } = require('../i18n');
 const { sessionStoreGet, sessionStoreUpdate } = require('../store/sessionStore');
 const { saveSessions } = require('../store/sessionManager');
-const { listAntigravitySessions } = require('../lib/sessionJsonl');
 const { buildRenamePrefill } = require('../lib/renamePrefix');
 const { setPanelTitle } = require('./panelTitle');
 const { writePtyChunked } = require('../pty/write');
@@ -136,15 +135,14 @@ function routeWebviewMessage(msg, ctx) {
         if (newName) {
           entry.title = newName;
           setPanelTitle(entry);
-          // Antigravity fresh/--continue sessions carry a placeholder UUID that
-          // never matches the real conversation id in the tree. Resolve it now
-          // so the rename persists in the correct titleMap slot.
-          if (entry.agent === 'antigravity' && !entry.isAntigravityResume && entry.cwd) {
-            const sessions = listAntigravitySessions(entry.cwd);
-            if (sessions.length > 0) {
-              entry.sessionId = sessions[0].sessionId;
-              entry.isAntigravityResume = true;
-            }
+          // An agy tab not pinned yet carries a placeholder id. Run its own
+          // discovery once so the title lands on its real conversation; if it
+          // has none yet, saveSessions files the title under the real id once
+          // the reader watch pins it. (This used to adopt the folder's newest
+          // listed conversation, which could be another tab's.)
+          if (entry.agent === 'antigravity' && !entry.isAntigravityResume
+              && typeof entry._resolveSessionPath === 'function') {
+            try { entry._resolveSessionPath(); } catch (_) {}
           }
           panel.webview.postMessage({ type: 'title-updated', title: newName });
           saveSessions();

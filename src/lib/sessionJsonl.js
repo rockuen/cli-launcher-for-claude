@@ -12,6 +12,7 @@
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { getCodexPaths, getKiroSessionsDir, getAntigravityBaseDir, getGrokPaths, getGjcPaths, getChiefPaths } = require('./projectSessions');
 
 // Find the most-recently-updated Kiro session jsonl that matches the given cwd.
@@ -87,10 +88,6 @@ function _toEpochMs(v) {
   return Number.isNaN(p) ? 0 : p;
 }
 
-function _antigravityTs(v) {
-  return _toEpochMs(v);
-}
-
 // Windows-safe path equality: agy may store the workspace path with a different
 // drive-letter case or slash style than VSCode hands us (e.g. `C:\Projects\x`
 // vs `c:/Projects/x`). Fold separators + case before comparing so the cwd
@@ -132,91 +129,374 @@ function _cwdMatch(metaCwd, cwd) {
   return a[0] === b[0] && a[1] === b[1];
 }
 
-// List Antigravity (agy) CLI conversations for a given cwd, newest first.
+// --- Antigravity (agy) CLI conversations -------------------------------------
 //
-// agy v1.0.5 (verified on a logged-in machine) splits a conversation across two
-// places:
-//   - ~/.gemini/antigravity-cli/history.jsonl — one JSON object per session
-//     carrying { display (title), workspace (cwd), timestamp }. NOTE: the line
-//     does NOT contain the conversation id.
-//   - ~/.gemini/antigravity-cli/conversations/<id>.db — one SQLite file per
-//     conversation; the FILENAME is the id `agy --conversation <id>` resumes.
+// agy keeps a conversation in three places under its data dir
+// (~/.gemini/antigravity-cli, or <project>/.agent-sessions/antigravity when
+// session storage is project-scoped — getAntigravityBaseDir):
+//   conversations/<id>.db       the conversation itself (SQLite + protobuf).
+//                               The FILENAME is the id `agy --conversation <id>`
+//                               takes, and only a conversation whose .db is on
+//                               THIS machine can be resumed here (agy exits with
+//                               `conversation "<id>" not found` otherwise).
+//   conversation_summaries.db   SQLite index, one row per conversation: title,
+//                               preview, workspace_uris (file:// URIs, JSON),
+//                               last_modified_time, parent_conversation_id (set
+//                               on a subagent's conversation) and app_data_dir
+//                               (the Antigravity IDE's conversations share the
+//                               table as 'antigravity'; the CLI's are
+//                               'antigravity-cli').
+//   brain/<id>/.system_generated/logs/transcript.jsonl
+//                               plain JSONL, one line per step — the reader's
+//                               source (see _agyLineMessage).
+// history.jsonl is NOT a session list: it is the TUI's prompt history, one line
+// per typed prompt, and a line carries `conversationId` only from the
+// conversation's SECOND prompt on. Print (-p) and ACP runs never write it. The
+// launcher used to treat it as one line per session and pair id-less lines with
+// .db files by recency rank, which titled and dated rows from the wrong
+// conversations and listed other machines' conversations (history.jsonl and the
+// summaries db sync between machines, conversations/ does not).
 //
-// So the resumable id lives on the .db filename, the human metadata lives in
-// history.jsonl, and nothing links the two explicitly. We pair them by recency
-// rank (both newest-first): the newest history entry ↔ the newest .db, etc.
-// This is correct for the common create-in-order case; resuming a much older
-// session bumps its .db mtime and can mis-rank it, which only MISLABELS a row
-// (never loses one or resumes a non-existent id). If a future agy build does
-// put an explicit id on the history line, it's honored directly (no pairing).
-//
-// Each entry is { sessionId (the .db id), title, cwd, mtime (epoch-ms) } — the
-// shape SessionTreeDataProvider's agent-group builder consumes. Returns [] when
-// neither history nor conversations exist (agy never run / not logged in). The
-// `_file` / `_convDir` args are test-only injection; production passes cwd alone.
-function listAntigravitySessions(cwd, _file, _convDir) {
-  const baseDir = getAntigravityBaseDir(cwd);
-  const file = _file || path.join(baseDir, 'history.jsonl');
-  const convDir = _convDir || path.join(baseDir, 'conversations');
+// So: ids come from conversations/*.db, metadata from the summaries db (read
+// with node:sqlite, read-only). A host without node:sqlite (Node < 22.5 —
+// VS Code before mid-2025) falls back to history.jsonl lines that carry an id,
+// the newest line per id, titled from the transcript's first request. Entry
+// shape matches the other agent lists: { sessionId, title, cwd, mtime }.
 
-  // history.jsonl metadata (display / workspace / timestamp), in file order.
-  const hist = [];
+const AGY_SUMMARIES_DB = 'conversation_summaries.db';
+const AGY_CLI_APP_DIR = 'antigravity-cli';
+const AGY_SUMMARY_COLS = ['conversation_id', 'title', 'preview', 'last_modified_time', 'workspace_uris', 'parent_conversation_id', 'app_data_dir'];
+
+// node:sqlite, loaded once. null when the host has none (or needs a flag).
+let _nodeSqliteMod;
+function _nodeSqlite() {
+  if (_nodeSqliteMod === undefined) {
+    try { _nodeSqliteMod = require('node:sqlite'); } catch { _nodeSqliteMod = null; }
+  }
+  return _nodeSqliteMod;
+}
+
+// Test-only: pretend node:sqlite is missing (null) or restore it (undefined).
+function _setNodeSqliteForTest(mod) {
+  _nodeSqliteMod = mod;
+  _agySummaryCache.clear();
+}
+
+function _statKey(p) {
+  try { const s = fs.statSync(p); return s.size + ':' + s.mtimeMs; } catch { return '-'; }
+}
+
+// The summaries db runs in WAL mode: a new row lands in the -wal file first, so
+// the cache is keyed on both files. A -wal that agy keeps open can be rewritten
+// in place (after a checkpoint it is reused from the start) without its size
+// changing, and Windows may report the old mtime meanwhile — so while a -wal
+// exists the cache also expires after AGY_WAL_CACHE_MS.
+const _agySummaryCache = new Map(); // dbPath -> { key, rows, at }
+const AGY_WAL_CACHE_MS = 1500;
+let _agySummaryWarned = false;
+
+// Map(id -> { title, cwds, mtime }) of the CLI's top-level conversations, or
+// null when the index can't be read (no node:sqlite, no file, unknown schema).
+// Columns are picked from what the table has, so a build that drops one still
+// lists; rows for subagents and for the IDE are left out.
+function _readAgySummaries(dbPath) {
+  const sqlite = _nodeSqlite();
+  if (!sqlite || typeof sqlite.DatabaseSync !== 'function') return null;
+  const key = _statKey(dbPath) + '|' + _statKey(dbPath + '-wal');
+  if (key.startsWith('-|')) return null; // no index file
+  const cached = _agySummaryCache.get(dbPath);
+  const walOpen = !key.endsWith('|-');
+  if (cached && cached.key === key && (!walOpen || Date.now() - cached.at < AGY_WAL_CACHE_MS)) return cached.rows;
+  let db;
   try {
-    const text = fs.readFileSync(file, 'utf-8');
-    for (const line of text.split(/\r?\n/)) {
-      const s = line.trim();
-      if (!s) continue;
-      let d;
-      try { d = JSON.parse(s); } catch { continue; }
-      if (!d || typeof d !== 'object') continue;
-      hist.push({
-        // Honor an explicit id if a future build adds one; else pair via .db.
-        id: d.conversationId || d.conversation_id || d.id || null,
-        display: d.display || d.title || d.summary || d.name || '',
-        workspace: d.workspace || d.cwd || d.workspaceDir || d.workspace_dir || '',
-        mtime: _antigravityTs(
-          d.timestamp != null ? d.timestamp
-            : (d.updatedAt != null ? d.updatedAt : d.updated_at)
-        ),
+    db = new sqlite.DatabaseSync(_agyDbTarget(dbPath), { readOnly: true });
+    const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
+    if (!cols.has('conversation_id')) return null;
+    const pick = AGY_SUMMARY_COLS.filter((c) => cols.has(c));
+    const rows = db.prepare('SELECT ' + pick.map((c) => '"' + c + '"').join(', ') + ' FROM conversation_summaries').all();
+    const out = new Map();
+    for (const r of rows) {
+      const id = typeof r.conversation_id === 'string' ? r.conversation_id : '';
+      if (!id) continue;
+      // A subagent's or the IDE's conversation: kept as null so the listing
+      // skips its id instead of looking it up in history.
+      if (r.parent_conversation_id || (r.app_data_dir && path.basename(String(r.app_data_dir)) !== AGY_CLI_APP_DIR)) {
+        out.set(id, null);
+        continue;
+      }
+      out.set(id, {
+        title: _agyOneLine(r.title) || _agyOneLine(r.preview),
+        cwds: _agyWorkspacePaths(r.workspace_uris),
+        mtime: _agySqlTime(r.last_modified_time),
       });
     }
-  } catch { /* no history yet */ }
-
-  // conversations/<id>.db — authoritative resumable ids (+ mtime fallback).
-  let dbs = [];
-  try {
-    dbs = fs.readdirSync(convDir)
-      .filter((f) => f.endsWith('.db'))
-      .map((f) => {
-        let mt = 0;
-        try { mt = fs.statSync(path.join(convDir, f)).mtimeMs; } catch (_) {}
-        return { id: f.slice(0, -3), mtime: mt };
-      });
-  } catch { /* no conversations dir */ }
-
-  const out = [];
-  // Explicit-id entries (future-proof) pair directly.
-  const explicit = hist.filter((h) => h.id);
-  for (const h of explicit) {
-    out.push({ sessionId: h.id, title: h.display, cwd: h.workspace, mtime: h.mtime });
+    _agySummaryCache.set(dbPath, { key, rows: out, at: Date.now() });
+    return out;
+  } catch (e) {
+    if (!_agySummaryWarned) {
+      _agySummaryWarned = true;
+      console.warn('[sessionJsonl] conversation_summaries.db not readable, listing Antigravity from history.jsonl:', e && e.message);
+    }
+    return null;
+  } finally {
+    if (db) { try { db.close(); } catch {} }
   }
-  // Everything else pairs to a .db by recency rank.
-  const usedIds = new Set(explicit.map((h) => h.id));
-  const implicit = hist.filter((h) => !h.id).sort((a, b) => b.mtime - a.mtime);
-  const freeDbs = dbs.filter((d) => !usedIds.has(d.id)).sort((a, b) => b.mtime - a.mtime);
-  for (let i = 0; i < implicit.length && i < freeDbs.length; i++) {
-    out.push({
-      sessionId: freeDbs[i].id,
-      title: implicit[i].display,
-      cwd: implicit[i].workspace,
-      mtime: implicit[i].mtime || freeDbs[i].mtime,
+}
+
+// How to open the summaries db without writing beside it. The db is in WAL
+// mode, and a read-only connection to a WAL db with no -wal / -shm files
+// CREATES them and leaves them behind (verified with node:sqlite) — in a
+// project-scoped vault that is two stray files in a git-synced folder. So:
+//   -wal and -shm both there (agy is running, or left them): open the path
+//     read-only — rows agy just wrote may still be only in the -wal file.
+//   otherwise: open as an immutable URI, which touches nothing on disk. With no
+//     -wal file there is nothing outside the main file to miss.
+// Known gaps, both healed by agy's next clean run: a -wal left without its
+// -shm (agy crashed) is not read, so rows only in it are missed until agy
+// checkpoints; and if agy exits while this read-only connection is open, agy
+// cannot remove its -wal / -shm, which stay until agy runs again.
+function _agyDbTarget(dbPath) {
+  if (fs.existsSync(dbPath + '-wal') && fs.existsSync(dbPath + '-shm')) return dbPath;
+  const u = pathToFileURL(dbPath);
+  u.searchParams.set('immutable', '1');
+  return u.href;
+}
+
+// '2026-12-01 23:14:37.3740389+00:00' (Go's time format: a space, 7 fraction
+// digits) → epoch-ms. Normalised to ISO first rather than trusting every
+// runtime's Date.parse with the non-ISO shape.
+function _agySqlTime(v) {
+  if (typeof v === 'number') return _toEpochMs(v);
+  const s = String(v || '').trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+  return _toEpochMs(s);
+}
+
+// workspace_uris: a JSON array of file:// URIs → local paths. A bare path (or
+// a non-JSON value) is taken as is.
+function _agyWorkspacePaths(v) {
+  let list = v;
+  if (typeof v === 'string') {
+    try { list = JSON.parse(v); } catch { list = [v]; }
+  }
+  if (!Array.isArray(list)) list = [list];
+  const out = [];
+  for (const u of list) {
+    if (typeof u !== 'string' || !u.trim()) continue;
+    let p = u.trim();
+    if (/^file:/i.test(p)) {
+      p = p.replace(/^file:\/\//i, '');
+      try { p = decodeURIComponent(p); } catch {}
+      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1); // /C:/x → C:/x
+    }
+    // Native separators for this OS, so a resume spawns in a normal-looking cwd.
+    if ((process.platform === 'win32' && /^[A-Za-z]:/.test(p)) || (process.platform !== 'win32' && p.startsWith('/'))) {
+      p = path.normalize(p);
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+// First line of a title / preview / prompt, without the tags agy wraps a
+// prompt in.
+function _agyOneLine(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.includes('<') ? (_agyUserText(v) || v) : v;
+  for (const line of s.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t) return t;
+  }
+  return '';
+}
+
+// history.jsonl → Map(id -> { ts, display, workspace }), the newest line per id.
+// Lines without an id (every conversation's first prompt) say nothing about
+// which conversation they belong to and are skipped.
+const _agyHistoryCache = new Map(); // file -> { key, byId }
+
+function _readAgyHistory(file) {
+  const key = _statKey(file);
+  const cached = _agyHistoryCache.get(file);
+  if (cached && cached.key === key) return cached.byId;
+  const byId = _parseAgyHistory(file);
+  _agyHistoryCache.set(file, { key, byId });
+  return byId;
+}
+
+function _parseAgyHistory(file) {
+  const byId = new Map();
+  let text;
+  try { text = fs.readFileSync(file, 'utf-8'); } catch { return byId; }
+  for (const line of text.split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s) continue;
+    let d;
+    try { d = JSON.parse(s); } catch { continue; }
+    if (!d || typeof d !== 'object') continue;
+    const id = d.conversationId || d.conversation_id;
+    if (!id || typeof id !== 'string') continue;
+    const ts = _toEpochMs(d.timestamp != null ? d.timestamp : (d.updatedAt != null ? d.updatedAt : d.updated_at));
+    const prev = byId.get(id);
+    if (prev && prev.ts > ts) continue;
+    byId.set(id, {
+      ts,
+      display: _agyOneLine(d.display || d.title || d.summary || d.name || ''),
+      workspace: d.workspace || d.cwd || d.workspaceDir || d.workspace_dir || '',
     });
   }
+  return byId;
+}
 
-  let result = out.filter((s) => s.sessionId);
-  if (cwd) result = result.filter((s) => _cwdMatch(s.cwd, cwd));
-  result.sort((a, b) => b.mtime - a.mtime);
-  return result;
+// brain/<id>/.system_generated/logs/ — transcript_full.jsonl is the same
+// format as transcript.jsonl without the long fields cut (a long prompt loses
+// its closing </USER_REQUEST> in the cut one); both are appended at every step.
+function _agyTranscriptPaths(baseDir, sessionId) {
+  const dir = path.join(baseDir, 'brain', String(sessionId), '.system_generated', 'logs');
+  return [path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')];
+}
+
+// The first request typed into a conversation, from its transcript — the title
+// when the summaries row has none. A found title never changes; a miss is
+// retried once the transcript has grown.
+const _agyTitleCache = new Map(); // path -> { size, title }
+
+function _agyTranscriptTitle(baseDir, sessionId) {
+  const [full, cut] = _agyTranscriptPaths(baseDir, sessionId);
+  for (const p of [cut, full]) { // the cut one is smaller and its start is whole
+    let size;
+    try { size = fs.statSync(p).size; } catch { continue; }
+    const cached = _agyTitleCache.get(p);
+    if (cached && (cached.title || cached.size === size)) return cached.title;
+    let title = '';
+    try {
+      for (const d of _splitJsonLines(_readChunk(p, Math.min(size, 256 * 1024)))) {
+        if (!d || d.type !== 'USER_INPUT') continue;
+        title = _agyOneLine(_agyUserText(d.content));
+        if (title) break;
+      }
+    } catch { continue; }
+    _agyTitleCache.set(p, { size, title });
+    return title;
+  }
+  return '';
+}
+
+function _agyTranscriptMtime(baseDir, sessionId) {
+  for (const p of _agyTranscriptPaths(baseDir, sessionId)) {
+    try { return fs.statSync(p).mtimeMs; } catch {}
+  }
+  return 0;
+}
+
+// The ids of every conversation this machine can resume (conversations/*.db).
+function _agyLocalIds(baseDir) {
+  try {
+    return fs.readdirSync(path.join(baseDir, 'conversations'))
+      .filter((f) => f.endsWith('.db'))
+      .map((f) => f.slice(0, -3));
+  } catch {
+    return [];
+  }
+}
+
+// List the CLI's conversations for a cwd, newest first. `_baseDir` is
+// test-only injection; production passes cwd alone.
+function listAntigravitySessions(cwd, _baseDir) {
+  const baseDir = _baseDir || getAntigravityBaseDir(cwd);
+  const ids = _agyLocalIds(baseDir);
+  if (ids.length === 0) return [];
+  const summaries = _readAgySummaries(path.join(baseDir, AGY_SUMMARIES_DB));
+  let history = null; // read only when a summaries row is missing
+  const out = [];
+  for (const id of ids) {
+    if (summaries && summaries.has(id) && !summaries.get(id)) continue; // subagent / IDE
+    const s = summaries && summaries.get(id);
+    // A row agy rebuilt from conversations/*.db (the index file was deleted)
+    // has no title and may have no workspace; such a row still names the
+    // conversation, but only history can place it in a cwd then.
+    if (s && s.cwds.length > 0) {
+      const match = cwd ? s.cwds.find((c) => _cwdMatch(c, cwd)) : s.cwds[0];
+      if (cwd && !match) continue;
+      out.push({
+        sessionId: id,
+        title: s.title || _agyTranscriptTitle(baseDir, id),
+        cwd: match || '',
+        mtime: s.mtime || _agyTranscriptMtime(baseDir, id),
+      });
+      continue;
+    }
+    // No usable summaries row: a host without node:sqlite, no index file, or a
+    // brand-new conversation. Only a history line with this id can place it
+    // in a cwd.
+    if (!history) history = _readAgyHistory(path.join(baseDir, 'history.jsonl'));
+    const h = history.get(id);
+    if (!h) continue;
+    if (cwd && !_cwdMatch(h.workspace, cwd)) continue;
+    out.push({
+      sessionId: id,
+      title: (s && s.title) || _agyTranscriptTitle(baseDir, id) || h.display,
+      cwd: h.workspace,
+      mtime: (s && s.mtime) || _agyTranscriptMtime(baseDir, id) || h.ts,
+    });
+  }
+  out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  return out;
+}
+
+// conversations/<id>.db when this machine has it (= `agy --conversation <id>`
+// can resume it), else null. A launcher placeholder id never has one.
+function findAntigravityConversationDb(sessionId, cwd, _baseDir) {
+  if (!sessionId) return null;
+  const p = path.join(_baseDir || getAntigravityBaseDir(cwd), 'conversations', String(sessionId) + '.db');
+  return fs.existsSync(p) ? p : null;
+}
+
+// The transcript to read for a conversation: the uncut one when it exists,
+// else the cut one; null when neither has been written yet.
+function findAntigravityTranscriptPath(sessionId, cwd, _baseDir) {
+  if (!sessionId) return null;
+  for (const p of _agyTranscriptPaths(_baseDir || getAntigravityBaseDir(cwd), sessionId)) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+// Both transcript paths, existing or not — what a reader watches while a
+// conversation has not written its first step yet.
+function antigravityTranscriptCandidates(sessionId, cwd, _baseDir) {
+  if (!sessionId) return [];
+  return _agyTranscriptPaths(_baseDir || getAntigravityBaseDir(cwd), sessionId);
+}
+
+// A fresh agy tab learns its conversation id only once agy creates it, so the
+// panel snapshots what existed just before it spawned agy: every local id, and
+// the last-modified time of the cwd's listed ones.
+function snapshotAntigravitySessions(cwd, _baseDir) {
+  const baseDir = _baseDir || getAntigravityBaseDir(cwd);
+  return {
+    ids: new Set(_agyLocalIds(baseDir)),
+    mtimes: new Map(listAntigravitySessions(cwd, baseDir).map((s) => [s.sessionId, s.mtime || 0])),
+  };
+}
+
+// Which conversation a not-yet-pinned agy tab owns, given the cwd's list
+// (newest first), the snapshot above and the ids other tabs own.
+//   - A fresh tab (`agy`): the first conversation that did not exist before.
+//   - A `--continue` tab (one restored from before it was pinned): agy goes on
+//     with the cwd's latest conversation, which then moves forward, so the
+//     first one that existed and has moved on is it. A new one counts only when
+//     the cwd had none (then `--continue` starts one), so this tab never takes
+//     a conversation a fresh tab beside it just started.
+function pickAntigravityDiscovery(sessions, before, claimed, continued) {
+  for (const s of sessions) {
+    if (claimed && claimed.has(s.sessionId)) continue;
+    if (!before.ids.has(s.sessionId)) {
+      if (!continued || before.mtimes.size === 0) return s;
+      continue;
+    }
+    if (continued && (s.mtime || 0) > (before.mtimes.get(s.sessionId) || 0)) return s;
+  }
+  return null;
 }
 
 // --- Codex (OpenAI) CLI sessions --------------------------------------------
@@ -228,7 +508,7 @@ function listAntigravitySessions(cwd, _file, _convDir) {
 // { id, cwd, timestamp, ... } (verified against codex-cli 0.137 on-disk data;
 // the format is identical back to the 2026-03 builds). Session titles live
 // OUTSIDE the rollout in ~/.codex/session_index.jsonl: { id, thread_name,
-// updated_at } — paired by explicit id (unlike agy's rank pairing).
+// updated_at } — paired by explicit id.
 const CODEX_ROLLOUT_RE = /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 // Folder the launcher's Trash moves agent sessions into, inside each agent's
 // sessions root (lib/agentTrash). Session listings skip it.
@@ -765,10 +1045,18 @@ function listChiefSessions(cwd, _dir) {
 }
 
 function getSessionJsonlPath(sessionId, cwd, agent) {
-  // Phase 0: antigravity (agy) stores conversations as protobuf blobs inside a
-  // SQLite db (~/.gemini/antigravity-cli/conversations/<id>.db), not jsonl — the
-  // reader can't parse that yet, so resolve to no transcript (no reader pane).
-  if (agent === 'antigravity') return null;
+  if (agent === 'antigravity') {
+    // agy assigns its own conversation ids. A Tree-resume or pinned tab carries
+    // the real id → its brain/<id>/ transcript; a fresh tab's placeholder UUID
+    // has no conversations/<id>.db → null until the panel pins the real id.
+    // A real conversation that has not written its first step yet resolves to
+    // the path the transcript will appear at.
+    const found = findAntigravityTranscriptPath(sessionId, cwd);
+    if (found) return found;
+    return findAntigravityConversationDb(sessionId, cwd)
+      ? antigravityTranscriptCandidates(sessionId, cwd)[1]
+      : null;
+  }
   if (agent === 'codex') {
     // Codex assigns its own session ids (the rollout filename's trailing UUID).
     // A Tree-resume carries the real id → exact rollout path, so the reader
@@ -902,7 +1190,7 @@ const _MSG_CACHE_MAX = 20; // ~max active sessions across both readers + the tre
 const _MSG_READ_CHUNK = 4 * 1024 * 1024;
 const _MSG_HEAD_BYTES = 4096;
 const _MSG_PROBE_BYTES = 256;
-const _MSG_KINDS = new Set(['kiro', 'codex', 'grok', 'gjc', 'chief']);
+const _MSG_KINDS = new Set(['kiro', 'codex', 'grok', 'gjc', 'chief', 'antigravity']);
 
 // Claude Code jsonls reach the reader as agent 'claude' or with no agent at
 // all (the tree's turn count); both parse as claude.
@@ -1041,6 +1329,9 @@ function _pushJsonLine(e, text) {
 function _clearLineCache() {
   _msgCache.clear();
   _codexMetaCache.clear();
+  _agySummaryCache.clear();
+  _agyTitleCache.clear();
+  _agyHistoryCache.clear();
 }
 
 // Reader message extraction is written as accumulators — push one parsed line
@@ -1053,6 +1344,7 @@ function _newMessageAccumulator(kind) {
   if (kind === 'grok') return _grokAccumulator();
   if (kind === 'gjc') return _lineMapAccumulator(_gjcLineMessage);
   if (kind === 'chief') return _lineMapAccumulator(_chiefLineMessage);
+  if (kind === 'antigravity') return _lineMapAccumulator(_agyLineMessage);
   return _lineMapAccumulator(_claudeLineMessage);
 }
 
@@ -1271,6 +1563,70 @@ function _extractChiefMessages(lines) {
   return _extractWith(_lineMapAccumulator(_chiefLineMessage), lines);
 }
 
+// Antigravity (agy) transcript parser. brain/<id>/.system_generated/logs/
+// transcript(_full).jsonl has one line per step:
+//   { step_index, source, type, status, created_at, content?, thinking?,
+//     tool_calls?: [{ name, args }], model?, …token counts }
+// Same shape from agy 1.0.x through 1.5.x. The reader keeps two kinds:
+//   type USER_INPUT (source USER_EXPLICIT) — what was typed, inside
+//     <USER_REQUEST>…</USER_REQUEST>. agy appends <ADDITIONAL_METADATA>,
+//     <SKILL> and <USER_SETTINGS_CHANGE> blocks to the same content; those
+//     are dropped.
+//   source MODEL + type PLANNER_RESPONSE — the reply text in `content`, plus
+//     one line per tool it called (name — args.toolSummary when given).
+// Everything else (tool output steps such as GENERIC / RUN_COMMAND / VIEW_FILE,
+// SYSTEM_MESSAGE / EPHEMERAL_MESSAGE, thinking) is skipped, as are lines and
+// fields this parser doesn't know.
+const AGY_USER_REQUEST_RE = /<USER_REQUEST>([\s\S]*?)(?:<\/USER_REQUEST>|$)/g;
+const AGY_TAG_BLOCK_RE = /<([A-Z][A-Z0-9_]*)>[\s\S]*?(?:<\/\1>|$)/g; // a block cut at the end has no closing tag
+
+function _agyUserText(content) {
+  if (typeof content !== 'string') return '';
+  const parts = [];
+  for (const m of content.matchAll(AGY_USER_REQUEST_RE)) {
+    const t = m[1].trim();
+    if (t) parts.push(t);
+  }
+  if (parts.length > 0) return parts.join('\n\n');
+  // No USER_REQUEST wrapper: drop the metadata blocks, keep what is left.
+  return content.replace(AGY_TAG_BLOCK_RE, '').trim();
+}
+
+function _agyToolLine(call) {
+  if (!call || typeof call !== 'object') return '';
+  const name = typeof call.name === 'string' && call.name ? call.name : 'tool';
+  let args = call.args;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { args = null; }
+  }
+  const summary = args && typeof args === 'object' && typeof args.toolSummary === 'string'
+    ? args.toolSummary.trim() : '';
+  return summary ? '`🔧 ' + name + '` — ' + summary : '`🔧 ' + name + '`';
+}
+
+function _agyLineMessage(d) {
+  if (!d || typeof d !== 'object') return null;
+  const timestamp = typeof d.created_at === 'string' ? d.created_at : null;
+  if (d.type === 'USER_INPUT') {
+    const text = _agyUserText(d.content);
+    return text ? { role: 'user', text, timestamp } : null;
+  }
+  if (d.source === 'MODEL' && d.type === 'PLANNER_RESPONSE') {
+    const parts = [];
+    if (typeof d.content === 'string' && d.content.trim()) parts.push(d.content);
+    if (Array.isArray(d.tool_calls)) {
+      const tools = d.tool_calls.map(_agyToolLine).filter(Boolean);
+      if (tools.length > 0) parts.push(tools.join('\n'));
+    }
+    return parts.length > 0 ? { role: 'assistant', text: parts.join('\n\n'), timestamp } : null;
+  }
+  return null;
+}
+
+function _extractAgyMessages(lines) {
+  return _extractWith(_lineMapAccumulator(_agyLineMessage), lines);
+}
+
 // Latest `ai-title` line wins — Claude Code rewrites the title as a session grows.
 // Kiro, codex, grok, and chief sessions have no title line in the jsonl; return null
 // for them (their titles come from per-agent metadata/list helpers). gjc keeps
@@ -1288,7 +1644,7 @@ function _extractChiefMessages(lines) {
 // titles depending on whether a reader had it open; the tree keeps whichever
 // it saw first for a given size and mtime.
 function extractAiTitle(filePath, agent) {
-  if (agent === 'kiro' || agent === 'codex' || agent === 'grok' || agent === 'chief') return null;
+  if (agent === 'kiro' || agent === 'codex' || agent === 'grok' || agent === 'chief' || agent === 'antigravity') return null;
   let stat;
   try { stat = fs.statSync(filePath); } catch { return null; }
   let lines;
@@ -1388,6 +1744,13 @@ module.exports = {
   findLatestKiroSessionPath,
   listKiroSessions,
   listAntigravitySessions,
+  findAntigravityConversationDb,
+  findAntigravityTranscriptPath,
+  antigravityTranscriptCandidates,
+  snapshotAntigravitySessions,
+  pickAntigravityDiscovery,
+  _setNodeSqliteForTest,
+  _extractAgyMessages,
   listCodexSessions,
   findCodexSessionPath,
   listGrokSessions,

@@ -28,9 +28,10 @@ function moveToTrash(src, sessionsDir) {
 }
 
 /**
- * Trash one session: the transcript (file or folder) first, then gjc's
- * `<stem>/` sidecar folder. In that order, a transcript that cannot move (a
- * locked file) leaves the session listed with its tool logs still beside it.
+ * Trash one session: the transcript (file or folder) first, then its sidecar
+ * folder (gjc's `<stem>/`, Antigravity's `brain/<id>/`). In that order, a
+ * transcript that cannot move (a locked file) leaves the session listed with
+ * its tool logs still beside it.
  * @returns {string[]} the new paths
  */
 function trashSession(sessionPath, sessionsDir, sidecar) {

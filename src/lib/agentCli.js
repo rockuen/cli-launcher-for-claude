@@ -287,7 +287,7 @@ function isPinned(entry) {
     case 'codex': return !!(entry._codexPinned || entry.isCodexResume);
     case 'grok': return !!(entry._grokPinned || entry.isGrokResume);
     case 'gjc': return !!(entry._gjcPinned || entry.isGjcResume);
-    case 'antigravity': return !!entry.isAntigravityResume;
+    case 'antigravity': return !!(entry._agyPinned || entry.isAntigravityResume);
     default: return true; // claude and chief: the launcher picks the id up front
   }
 }
@@ -354,9 +354,7 @@ function createSessionOps(deps) {
       source = 'agent';
     } else if (!isPinned(entry)) {
       if (o.allowPending) return { tab: String(tab), agent, sessionId: null, cwd: entry.cwd || null, title: entry.title || null, link: null, pending: true };
-      throw new AgentCliError('session-pending', agent === 'antigravity'
-        ? 'Antigravity tabs get a session link once the conversation is resumed from the Sessions view'
-        : `this ${agent} tab has no session id yet — it gets one when ${agent} writes its first transcript entry; retry after its first reply`);
+      throw new AgentCliError('session-pending', `this ${agent} tab has no session id yet — it gets one when ${agent} writes its first transcript entry; retry after its first reply`);
     }
     const title = cleanTitle(o.title) || cleanTitle(titleFor(entry, sessionId) || '') || null;
     const link = buildSessionLink({

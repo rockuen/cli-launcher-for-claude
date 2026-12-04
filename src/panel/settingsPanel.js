@@ -394,16 +394,13 @@ function getHtml(currentAgent, agents, enabledAgents, globals) {
     let sessionSaveDisabled = Array.isArray(GLOBALS.sessionSaveDisabledAgents) ? [...GLOBALS.sessionSaveDisabledAgents] : [];
     // Agents whose new tabs open with the reader pane by default. When non-empty
     // this list is authoritative; empty falls back to the legacy global boolean.
-    // Antigravity has no reader, so it is never reader-capable.
     let splitDefaultAgents = Array.isArray(GLOBALS.splitLayoutDefaultAgents) ? [...GLOBALS.splitLayoutDefaultAgents] : [];
-    const READER_NO_SUPPORT = new Set(['antigravity']);
     function readerCapableIds() {
-      return AGENTS.map(a => a.id).filter(id => !READER_NO_SUPPORT.has(id));
+      return AGENTS.map(a => a.id);
     }
     // Effective per-agent reader default: list membership when the list is set,
     // otherwise the legacy global boolean.
     function readerDefaultOn(id) {
-      if (READER_NO_SUPPORT.has(id)) return false;
       return splitDefaultAgents.length > 0
         ? splitDefaultAgents.includes(id)
         : !!GLOBALS.splitLayoutDefaultGlobal;
@@ -784,29 +781,26 @@ function getHtml(currentAgent, agents, enabledAgents, globals) {
         }
 
         // Reader AI name — display name for this agent's replies in the reader
-        // pane. Empty falls back to the agent label. Antigravity has no reader
-        // (protobuf transcript), so it gets no name field.
-        if (a.id !== 'antigravity') {
-          const nameWrap = document.createElement('label');
-          nameWrap.className = 'agent-default' + (enabled && a.installed ? '' : ' hidden');
-          nameWrap.title = 'Name shown as the sender of ' + a.label + ' replies in the reader pane. Empty = "' + a.label + '".';
-          const nameTxt = document.createElement('span');
-          nameTxt.textContent = 'AI name (reader)';
-          const nameInput = document.createElement('input');
-          nameInput.type = 'text';
-          nameInput.className = 'settings-input';
-          nameInput.style.cssText = 'width:150px;margin-left:8px;';
-          nameInput.placeholder = a.label;
-          nameInput.value = (typeof readerNames[a.id] === 'string') ? readerNames[a.id] : '';
-          nameInput.addEventListener('change', () => {
-            const v = nameInput.value.trim();
-            if (v) readerNames[a.id] = v; else delete readerNames[a.id];
-            vscode.postMessage({ type: 'set-global', key: 'readerNames', value: readerNames });
-          });
-          nameWrap.appendChild(nameTxt);
-          nameWrap.appendChild(nameInput);
-          main.appendChild(nameWrap);
-        }
+        // pane. Empty falls back to the agent label.
+        const nameWrap = document.createElement('label');
+        nameWrap.className = 'agent-default' + (enabled && a.installed ? '' : ' hidden');
+        nameWrap.title = 'Name shown as the sender of ' + a.label + ' replies in the reader pane. Empty = "' + a.label + '".';
+        const nameTxt = document.createElement('span');
+        nameTxt.textContent = 'AI name (reader)';
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.className = 'settings-input';
+        nameInput.style.cssText = 'width:150px;margin-left:8px;';
+        nameInput.placeholder = a.label;
+        nameInput.value = (typeof readerNames[a.id] === 'string') ? readerNames[a.id] : '';
+        nameInput.addEventListener('change', () => {
+          const v = nameInput.value.trim();
+          if (v) readerNames[a.id] = v; else delete readerNames[a.id];
+          vscode.postMessage({ type: 'set-global', key: 'readerNames', value: readerNames });
+        });
+        nameWrap.appendChild(nameTxt);
+        nameWrap.appendChild(nameInput);
+        main.appendChild(nameWrap);
 
         // Enable toggle — disabled when not installed.
         const sw = document.createElement('label');
@@ -857,20 +851,16 @@ function getHtml(currentAgent, agents, enabledAgents, globals) {
         sw2.appendChild(sw2Text);
 
         // Reader-by-default toggle — per agent. Checked = this agent's new tabs
-        // open with the markdown reader pane. Antigravity has no reader, so its
-        // switch is disabled. The list becomes authoritative on first edit; a
-        // legacy global 'on' is seeded across reader-capable agents so it isn't
-        // silently lost when switching to per-agent control.
-        const readerSupported = !READER_NO_SUPPORT.has(a.id);
+        // open with the markdown reader pane. The list becomes authoritative on
+        // first edit; a legacy global 'on' is seeded across all agents so it
+        // isn't silently lost when switching to per-agent control.
         const sw3 = document.createElement('label');
-        sw3.className = 'switch' + (a.installed && readerSupported ? '' : ' disabled');
-        sw3.title = readerSupported
-          ? 'Open this agent’s new tabs with the markdown reader pane by default. Each tab’s 👁 toggle still flips it per tab.'
-          : 'Antigravity has no reader pane yet, so the reader cannot default on for it.';
+        sw3.className = 'switch' + (a.installed ? '' : ' disabled');
+        sw3.title = 'Open this agent’s new tabs with the markdown reader pane by default. Each tab’s 👁 toggle still flips it per tab.';
         const cb3 = document.createElement('input');
         cb3.type = 'checkbox';
         cb3.checked = readerDefaultOn(a.id);
-        cb3.disabled = !a.installed || !readerSupported;
+        cb3.disabled = !a.installed;
         cb3.addEventListener('change', () => {
           // Seed from the effective global default on first per-agent edit so a
           // legacy global 'on' isn't lost once the list becomes authoritative.

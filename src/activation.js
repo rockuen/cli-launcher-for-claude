@@ -156,14 +156,16 @@ function activate(context) {
         return;
       }
 
-      // (b) Resolve jsonl path and extract messages.
+      // (b) Resolve jsonl path and extract messages. An agy tab not pinned
+      // yet runs its discovery once first (its reader watch does every 1 s).
+      if (activeEntry.agent === 'antigravity' && !activeEntry.isAntigravityResume
+          && typeof activeEntry._resolveSessionPath === 'function') {
+        try { activeEntry._resolveSessionPath(); } catch (_) {}
+      }
       const jsonlPath = getSessionJsonlPath(activeEntry.sessionId, activeEntry.cwd, activeEntry.agent);
       if (!jsonlPath) {
-        // antigravity (agy) keeps transcripts as protobuf-in-SQLite, not jsonl,
-        // so it can't be a handoff SOURCE yet (extraction needs the .db parser).
-        // Handing off TO antigravity works fine — only extracting FROM it doesn't.
         const msg = activeEntry.agent === 'antigravity'
-          ? t('handoffAgyUnsupported')
+          ? t('handoffAgyPending')
           : t('handoffNoSessionPath');
         vscode.window.showInformationMessage(msg);
         return;
@@ -268,13 +270,11 @@ function activate(context) {
       if (newName) {
         activeEntry.title = newName;
         setPanelTitle(activeEntry);
-        if (activeEntry.agent === 'antigravity' && !activeEntry.isAntigravityResume && activeEntry.cwd) {
-          const { listAntigravitySessions } = require('./lib/sessionJsonl');
-          const sessions = listAntigravitySessions(activeEntry.cwd);
-          if (sessions.length > 0) {
-            activeEntry.sessionId = sessions[0].sessionId;
-            activeEntry.isAntigravityResume = true;
-          }
+        // Same as the tab's own rename (panel/messageRouter): pin an agy tab
+        // through its own discovery, never the folder's newest conversation.
+        if (activeEntry.agent === 'antigravity' && !activeEntry.isAntigravityResume
+            && typeof activeEntry._resolveSessionPath === 'function') {
+          try { activeEntry._resolveSessionPath(); } catch (_) {}
         }
         saveSessions();
       }
@@ -1192,7 +1192,7 @@ function activate(context) {
       // Move the session (file or folder) into <sessions>/trash/ (lib/agentTrash).
       try {
         let sessionPath = null; // the transcript file, or the session folder
-        let sidecar = null;     // gjc only: the <stem>/ folder beside it
+        let sidecar = null;     // gjc: the <stem>/ folder beside it; agy: brain/<id>/
         let sessionsDir = null;
         if (agent === 'codex') {
           sessionPath = findCodexSessionPath(sessionId, null, cwd);
@@ -1214,6 +1214,9 @@ function activate(context) {
           const dbFile = path.join(convDir, sessionId + '.db');
           if (fs.existsSync(dbFile)) sessionPath = dbFile;
           sessionsDir = convDir;
+          // brain/<id>/ (transcripts, artifacts, images) goes along, into the
+          // same conversations/trash/ so <id>.db and <id>/ stay side by side.
+          sidecar = path.join(baseDir, 'brain', sessionId);
         } else if (agent === 'chief') {
           // Chief sessions are directories: sessionsDir/<id>/updates.jsonl
           sessionsDir = getChiefPaths(cwd).sessionsDir;

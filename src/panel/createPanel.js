@@ -28,8 +28,8 @@ const { showDesktopNotification } = require('../handlers/desktopNotification');
 const { setTabIcon, setStatusBar, updateStatusBar, setIdleIcon, startAttentionBlink, stopAttentionBlink } = require('./statusIndicator');
 const { tabLabel, setPanelTitle, refreshPanelTitles } = require('./panelTitle');
 const { routeWebviewMessage } = require('./messageRouter');
-const { getSessionJsonlPath, extractAiTitle, extractMessages, listKiroSessions, listCodexSessions, findCodexSessionPath, listGrokSessions, findGrokSessionPath, findGrokEventsPath, listGjcSessions, findGjcSessionPath } = require('../lib/sessionJsonl');
-const { prepareProjectSessionEnvironment, getKiroSessionsDir, getCodexPaths, getGrokPaths, getGjcPaths } = require('../lib/projectSessions');
+const { getSessionJsonlPath, extractAiTitle, extractMessages, listKiroSessions, listCodexSessions, findCodexSessionPath, listGrokSessions, findGrokSessionPath, findGrokEventsPath, listGjcSessions, findGjcSessionPath, listAntigravitySessions, findAntigravityConversationDb, antigravityTranscriptCandidates, snapshotAntigravitySessions, pickAntigravityDiscovery } = require('../lib/sessionJsonl');
+const { prepareProjectSessionEnvironment, getKiroSessionsDir, getCodexPaths, getGrokPaths, getGjcPaths, getAntigravityBaseDir } = require('../lib/projectSessions');
 const { buildMeta, renderBlocks, renderWelcome, resolveReaderNames } = require('../lib/readerRender');
 const { listAgents } = require('../agents/registry');
 const { resolveExtraSlashes } = require('../lib/slashRegistry');
@@ -92,6 +92,13 @@ const _claimedGrokIds = new Set();
 // until the panel discovers + pins the new file stem.
 const _claimedGjcIds = new Set();
 
+// Antigravity (agy) fresh-conversation id ownership — same pattern as codex.
+// `agy` with no args starts a conversation whose id (conversations/<id>.db)
+// isn't known until agy creates it; before this a fresh agy tab never learned
+// it, so every agy tab in one folder came back from a restart as `--continue`,
+// the folder's latest conversation. See pickAntigravityDiscovery.
+const _claimedAgyIds = new Set();
+
 // Split-layout reader watcher: tail the active session's jsonl and broadcast
 // rendered blocks to the webview so the in-panel reader stays in sync with
 // the TUI. Same polling shape as readerView's startLiveWatch — macOS fsevents
@@ -100,8 +107,6 @@ const _claimedGjcIds = new Set();
 // creates it on first turn) — chokidar polls and fires `add` when it appears.
 function startReaderWatch(entry, panel) {
   if (!entry || !entry.sessionId) return null;
-  // Phase 0: agy conversations are SQLite/protobuf, not jsonl — no reader yet.
-  if (entry.agent === 'antigravity') return null;
   if (entry.agent !== 'kiro' && !entry.cwd) return null;
 
   // For kiro: kiro assigns its own session ids — for a fresh session our
@@ -232,6 +237,47 @@ function startReaderWatch(entry, panel) {
     return getSessionJsonlPath(entry.sessionId, entry.cwd, 'gjc');
   };
 
+  // Antigravity id discovery mirrors codex. A Tree-resumed / pinned / restored
+  // tab whose id has a local conversations/<id>.db owns it now; a fresh tab (or
+  // one restored with --continue from before pinning existed) carries a
+  // placeholder until pickAntigravityDiscovery finds its conversation.
+  if (entry.agent === 'antigravity' && !entry._agyPinned && entry.sessionId
+      && (entry.isAntigravityResume || findAntigravityConversationDb(entry.sessionId, entry.cwd))) {
+    entry._agyPinned = true;
+    entry.isAntigravityResume = true;
+    _claimedAgyIds.add(entry.sessionId);
+  }
+  // What existed before this tab's agy started. Read from the entry on every
+  // poll: restartPty takes a new one when it respawns an unpinned tab.
+  if (entry.agent === 'antigravity' && !entry._agyPinned && !entry._agyBefore) {
+    entry._agyBefore = snapshotAntigravitySessions(entry.cwd);
+  }
+  const resolveAgyPath = () => {
+    if (!entry._agyPinned) {
+      // agy creates a conversation at the first prompt, not at start-up, so a
+      // tab nobody has pressed Enter in since agy started cannot own the one
+      // that just appeared: it is a sibling tab's (two fresh tabs, one folder).
+      if (!entry._enterSentAt) return null;
+      const fresh = pickAntigravityDiscovery(
+        listAntigravitySessions(entry.cwd), entry._agyBefore, _claimedAgyIds, !!entry._agyContinue);
+      if (!fresh) return null; // agy hasn't created (or moved on with) it yet
+      entry.sessionId = fresh.sessionId;  // promote placeholder → real id
+      entry.isAntigravityResume = true;   // restartPty now resumes via --conversation <id>
+      entry._agyPinned = true;
+      _claimedAgyIds.add(fresh.sessionId);
+      try { saveSessions(); } catch (_) {}
+      try { state.refreshSessionTrees(); } catch (_) {}
+      if (entry.noPermissionBypass) rememberNoBypassSession(state.context, fresh.sessionId);
+      console.log('[panel-reader] antigravity conversation pinned:', fresh.sessionId);
+    }
+    return getSessionJsonlPath(entry.sessionId, entry.cwd, 'antigravity');
+  };
+  // What an agy reader watches. Pinned: both transcript files (either may not
+  // exist yet). Not pinned yet: the summaries db, which agy writes when it
+  // starts or advances a conversation — the discovery timer polls regardless,
+  // this only wakes the render sooner. Once pinned the transcripts are added.
+  const agyTranscriptTargets = () => antigravityTranscriptCandidates(entry.sessionId, entry.cwd);
+
   const watchTarget = entry.agent === 'kiro'
     ? getKiroSessionsDir(entry.cwd)
     : entry.agent === 'codex'
@@ -250,16 +296,21 @@ function startReaderWatch(entry, panel) {
         ? (entry._gjcPinned
             ? getSessionJsonlPath(entry.sessionId, entry.cwd, 'gjc')
             : getGjcPaths(entry.cwd).sessionsDir)
+      : entry.agent === 'antigravity'
+        ? (entry._agyPinned
+            ? agyTranscriptTargets()
+            : path.join(getAntigravityBaseDir(entry.cwd), 'conversation_summaries.db'))
       : getSessionJsonlPath(entry.sessionId, entry.cwd, entry.agent);
   if (!watchTarget) return null;
 
-  // Dynamic path resolution: kiro / codex / grok / gjc re-evaluate on every
-  // render to discover + pin a fresh session id; claude keeps the fixed path
-  // (avoids repeated stat/scan on the common hot path).
+  // Dynamic path resolution: kiro / codex / grok / gjc / antigravity
+  // re-evaluate on every render to discover + pin a fresh session id; claude
+  // keeps the fixed path (avoids repeated stat/scan on the common hot path).
   const resolvePath = entry.agent === 'kiro' ? resolveKiroPath
     : entry.agent === 'codex' ? resolveCodexPath
     : entry.agent === 'grok' ? resolveGrokPath
     : entry.agent === 'gjc' ? resolveGjcPath
+    : entry.agent === 'antigravity' ? resolveAgyPath
     : () => watchTarget;
   // `cli-launcher link` runs this once so a session written a moment ago gets
   // its real id now instead of on the watcher's next poll (handlers/agentCli).
@@ -273,11 +324,24 @@ function startReaderWatch(entry, panel) {
   // background-task freeze pattern. Mark pending instead and catch up when
   // the panel becomes active again (handled by panel.onDidChangeViewState).
   let pendingRender = false;
+  let watcher = null;
+  const agyWatchedPaths = new Set();
   const render = () => {
     debounceTimer = null;
     if (entry._disposed) return;
     const jsonlPath = resolvePath();
     if ((entry.agent === 'kiro' && entry._kiroPinned) || (entry.agent === 'codex' && entry._codexPinned) || (entry.agent === 'grok' && entry._grokPinned) || (entry.agent === 'gjc' && entry._gjcPinned)) {
+      if (discoveryTimer) { clearInterval(discoveryTimer); discoveryTimer = null; }
+    }
+    if (entry.agent === 'antigravity' && entry._agyPinned && jsonlPath && fs.existsSync(jsonlPath)) {
+      // The transcript lives under brain/<id>/, created after the id is known
+      // and often after the pin: watch the file itself once it is there (an
+      // existing path is what chokidar reliably polls), and only then stop the
+      // 1 s discovery poll that covered the gap.
+      if (!agyWatchedPaths.has(jsonlPath) && watcher) {
+        agyWatchedPaths.add(jsonlPath);
+        try { watcher.add(jsonlPath); } catch (_) {}
+      }
       if (discoveryTimer) { clearInterval(discoveryTimer); discoveryTimer = null; }
     }
     if (!jsonlPath || !fs.existsSync(jsonlPath)) return;
@@ -325,7 +389,6 @@ function startReaderWatch(entry, panel) {
     debounceTimer = setTimeout(render, 200);
   };
 
-  let watcher = null;
   try {
     watcher = chokidar.watch(watchTarget, {
       persistent: true,
@@ -350,7 +413,9 @@ function startReaderWatch(entry, panel) {
     attachRawSizeChangeFallback(watcher, schedule);
     watcher.on('error', (e) => console.error('[panel-reader] watcher error:', e && e.message));
     console.log('[panel-reader] watching ' + watchTarget);
-    if ((entry.agent === 'kiro' && !entry._kiroPinned) || (entry.agent === 'codex' && !entry._codexPinned) || (entry.agent === 'grok' && !entry._grokPinned) || (entry.agent === 'gjc' && !entry._gjcPinned)) {
+    // antigravity polls until it is pinned AND its transcript exists (render
+    // stops the timer then).
+    if ((entry.agent === 'kiro' && !entry._kiroPinned) || (entry.agent === 'codex' && !entry._codexPinned) || (entry.agent === 'grok' && !entry._grokPinned) || (entry.agent === 'gjc' && !entry._gjcPinned) || entry.agent === 'antigravity') {
       discoveryTimer = setInterval(schedule, 1000);
       schedule();
     }
@@ -376,6 +441,9 @@ function startReaderWatch(entry, panel) {
     }
     if (entry.agent === 'gjc' && entry._gjcPinned && entry.sessionId) {
       _claimedGjcIds.delete(entry.sessionId);
+    }
+    if (entry.agent === 'antigravity' && entry._agyPinned && entry.sessionId) {
+      _claimedAgyIds.delete(entry.sessionId);
     }
   };
 }
@@ -464,20 +532,14 @@ function createPanel(context, extensionPath, session, opts) {
   const bypassPermissions = !noPermissionBypass && config.get('claude.bypassPermissions', false);
   const repoSyncEnabled = config.get('repoSync.enabled', false);
   const repoSyncPath = config.get('repoSync.path', '');
-  // antigravity has no reader yet (transcripts are protobuf-in-SQLite), so the
-  // split layout would just show an empty/welcome reader pane — force it off so
-  // agy tabs open as a plain terminal. The per-tab 👁 toggle can still flip it.
-  //
   // Per-agent reader default: 'splitLayoutDefaultAgents' (list of agents that
   // open with the reader pane). When non-empty it is authoritative — reader on
   // only for listed agents. Empty falls back to the legacy global boolean so
-  // existing setups keep working. antigravity is always off (no reader).
+  // existing setups keep working.
   const splitDefaultAgents = config.get('splitLayoutDefaultAgents', []);
-  const splitLayoutDefault = agent === 'antigravity'
-    ? false
-    : (Array.isArray(splitDefaultAgents) && splitDefaultAgents.length > 0
-        ? splitDefaultAgents.includes(agent)
-        : config.get('splitLayoutDefault', false));
+  const splitLayoutDefault = Array.isArray(splitDefaultAgents) && splitDefaultAgents.length > 0
+    ? splitDefaultAgents.includes(agent)
+    : config.get('splitLayoutDefault', false);
   const pasteToFileThreshold = config.get('pasteToFileThreshold', 2000);
   const pasteTableAsMarkdown = config.get('pasteTableAsMarkdown', true);
   const defaultBackend = config.get('terminal.defaultBackend', 'webview');
@@ -554,6 +616,15 @@ function createPanel(context, extensionPath, session, opts) {
   const gjcPreSessionIds = (agent === 'gjc' && !session?.isGjcResume && !findGjcSessionPath(session?.sessionId, null, cwd))
     ? new Set(listGjcSessions(cwd).map(s => s.sessionId))
     : null;
+  // agy: a saved id with a local conversations/<id>.db is resumed exactly
+  // (`--conversation <id>`), flag or not; anything else snapshots the folder's
+  // conversations before spawn so the reader can pin the one this tab gets.
+  const agyResumeDb = agent === 'antigravity' && session?.sessionId
+    ? findAntigravityConversationDb(session.sessionId, cwd)
+    : null;
+  const agyBefore = (agent === 'antigravity' && !agyResumeDb)
+    ? snapshotAntigravitySessions(cwd)
+    : null;
 
   let shell, args, extraEnv = {};
   if (agent === 'kiro') {
@@ -605,13 +676,21 @@ function createPanel(context, extensionPath, session, opts) {
       return;
     }
     shell = resolvedAgy.shell;
-    // agy args by precedence (agy assigns its own conversation id, like kiro):
-    //   - isAntigravityResume (Tree resume; sessionId is a REAL agy conversation
-    //     id on disk) → ['--conversation', <id>] for an exact resume.
-    //   - sessionId without the flag (auto-restore; our random UUID is never an
-    //     agy id) → ['--continue'] (resume the most recent conversation).
+    // agy args by precedence (agy assigns its own conversation id, like codex):
+    //   - the saved id has a local conversations/<id>.db (Tree resume, a pinned
+    //     tab restored, a session link) → ['--conversation', <id>].
+    //   - an exact resume whose .db is gone (trashed, cleaned, or another
+    //     machine's conversation) → say so; agy would only exit with
+    //     `conversation "<id>" not found`.
+    //   - sessionId without a .db (a tab saved before it was pinned; our random
+    //     UUID is never an agy id) → ['--continue'] (the folder's latest).
     //   - neither → [] (fresh session).
-    const agyArgs = session?.isAntigravityResume
+    if (session?.isAntigravityResume && !agyResumeDb) {
+      vscode.window.showWarningMessage(`This Antigravity conversation is not on this machine — it was moved to Trash, cleaned up, or started on another device (${session.sessionId}).`);
+      panel.dispose();
+      return;
+    }
+    const agyArgs = agyResumeDb
       ? ['--conversation', session.sessionId]
       : (session?.sessionId ? ['--continue'] : []);
     // --dangerously-skip-permissions (opt-in via antigravity.trustAllTools):
@@ -892,10 +971,15 @@ function createPanel(context, extensionPath, session, opts) {
     // v: kiro Tree-resume flag. When true, sessionId is the real kiro id on
     // disk, so restartPty resumes via --resume-id instead of cwd-latest.
     isKiroResume: !!(session && session.isKiroResume),
-    // antigravity Tree-resume flag. When true, sessionId is a real agy
-    // conversation id, so createPanel/restartPty resume via `--conversation
-    // <id>` instead of `--continue` (cwd-latest).
-    isAntigravityResume: !!(session && session.isAntigravityResume),
+    // antigravity resume flag. When true, sessionId is a real agy conversation
+    // id, so restartPty / the next restore resume via `--conversation <id>`
+    // instead of `--continue` (cwd-latest). Set here for an exact resume and by
+    // the reader watch when it pins a fresh tab's conversation.
+    isAntigravityResume: !!agyResumeDb,
+    // A tab restored with --continue: discovery adopts the conversation agy
+    // went on with rather than waiting for a brand-new one.
+    _agyContinue: agent === 'antigravity' && !agyResumeDb && !!session?.sessionId,
+    _agyBefore: agyBefore,
     // codex Tree-resume flag. When true, sessionId is a real codex rollout
     // UUID, so createPanel/restartPty resume via `resume <id>` instead of
     // `resume --last` — and the reader can resolve the exact rollout jsonl.

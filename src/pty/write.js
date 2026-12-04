@@ -11,6 +11,10 @@ const PTY_CHUNK_DELAY = 20;
 
 function writePtyChunked(entry, data, opts = {}) {
   if (!entry.pty || !data) return;
+  // When this tab last sent Enter (typed, submitted, or injected). Antigravity
+  // id discovery only adopts a new conversation for a tab that has
+  // (panel/createPanel).
+  if (typeof data === 'string' && data.indexOf('\r') !== -1) entry._enterSentAt = Date.now();
   if (!entry._writeQueue) entry._writeQueue = [];
   const afterDelayMs = Number.isFinite(opts.afterDelayMs)
     ? Math.max(0, opts.afterDelayMs)
