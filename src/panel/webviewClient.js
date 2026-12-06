@@ -944,11 +944,8 @@ function getClientScript(ctx) {
     });
 
     setParticles.addEventListener('click', () => {
-      particlesEnabled = !particlesEnabled;
-      setParticles.classList.toggle('on', particlesEnabled);
-      document.getElementById('ctx-particles').innerHTML = (particlesEnabled ? T.ctxParticlesOff : T.ctxParticlesOn) + '<span class="shortcut">&#x2728;</span>';
+      setParticlesEnabled(!particlesEnabled);
       vscode.postMessage({ type: 'save-setting', key: 'particlesEnabled', value: particlesEnabled });
-      if (particlesEnabled) animateParticles();
     });
 
     // Tab memo
@@ -1231,6 +1228,11 @@ function getClientScript(ctx) {
       }
       if (msg.type === 'notify') {
         playNotifySound();
+      }
+      // v3.35.0: claudeCodeLauncher.particlesEnabled changed (Settings UI,
+      // settings.json, an import) — follow it without reopening the tab.
+      if (msg.type === 'particles-setting') {
+        if ((msg.enabled === true) !== particlesEnabled) setParticlesEnabled(msg.enabled === true);
       }
       if (msg.type === 'title-updated') {
         document.getElementById('toolbar-title').textContent = msg.title;
@@ -1825,11 +1827,9 @@ function getClientScript(ctx) {
           memoEl.click();
           break;
         case 'toggle-particles':
-          particlesEnabled = !particlesEnabled;
-          pCanvas.style.display = particlesEnabled ? 'block' : 'none';
-          document.getElementById('ctx-particles').innerHTML = (particlesEnabled ? T.ctxParticlesOff : T.ctxParticlesOn) + '<span class="shortcut">&#x2728;</span>';
+          // This tab only; the setting (and so the other tabs) stays as is.
+          setParticlesEnabled(!particlesEnabled);
           showToast(particlesEnabled ? T.particlesOnToast : T.particlesOffToast);
-          if (particlesEnabled) animateParticles();
           break;
         case 'change-theme':
           showThemePicker();
@@ -2305,13 +2305,26 @@ function getClientScript(ctx) {
     });
     resizeObserver.observe(document.getElementById('terminal'));
 
-    // Particle system
+    // Particle system. v3.35.0: off by default. On an idle tab it cost about a
+    // fifth of a CPU core (measured 24% vs 2% on one panel), mostly a blurred
+    // shadow per particle redrawn 60 times a second. When on it now draws at
+    // most 30 frames a second, without shadowBlur, and only while this panel
+    // has focus and is visible.
     const pCanvas = document.getElementById('particle-canvas');
     const pCtx = pCanvas.getContext('2d');
     let particles = [];
     let particleState = 'waiting';
-    let particlesEnabled = SETTINGS.particlesEnabled !== false;
+    let particlesEnabled = SETTINGS.particlesEnabled === true;
     const PARTICLE_COUNT = 30;
+    const PARTICLE_FRAME_MS = 1000 / 30;
+    const PARTICLE_BASE_FRAME_MS = 1000 / 60; // speeds below are per 60 fps frame
+    let particleRaf = 0;
+    let particleLastFrame = 0; // time of the last draw
+    let particleNextDue = 0;   // when the next draw is due (0 = draw now)
+    // Kept by the focus / blur events themselves: right after switching back
+    // from another app, document.hasFocus() can lag the focus event.
+    let particleWindowFocused = document.hasFocus();
+    pCanvas.style.display = particlesEnabled ? 'block' : 'none';
 
     function resizeCanvas() {
       pCanvas.width = pCanvas.parentElement.clientWidth;
@@ -2334,18 +2347,19 @@ function getClientScript(ctx) {
 
     for (let i = 0; i < PARTICLE_COUNT; i++) particles.push(createParticle());
 
-    function animateParticles() {
-      if (!particlesEnabled) return;
+    // step = how many 60 fps frames this draw stands for, so particles keep
+    // their speed at 30 fps (and after a skipped frame).
+    function drawParticles(step) {
       pCtx.clearRect(0, 0, pCanvas.width, pCanvas.height);
       const isRunning = particleState === 'running';
-      const speed = isRunning ? 3 : 1;
-      const baseColor = isRunning ? [232, 163, 23] : (particleState === 'needs-attention' ? [76, 175, 80] : [${isDark ? '160, 160, 180' : '100, 100, 120'}]);
+      const speed = (isRunning ? 3 : 1) * step;
+      const rgb = (isRunning ? [232, 163, 23] : (particleState === 'needs-attention' ? [76, 175, 80] : [${isDark ? '160, 160, 180' : '100, 100, 120'}])).join(',');
 
       for (const p of particles) {
-        p.pulse += 0.02;
+        p.pulse += 0.02 * step;
         p.x += p.vx * speed;
         p.y += p.vy * speed;
-        const pulseAlpha = p.alpha + Math.sin(p.pulse) * 0.1;
+        const alpha = Math.max(0, p.alpha + Math.sin(p.pulse) * 0.1);
 
         // Wrap around
         if (p.x < 0) p.x = pCanvas.width;
@@ -2353,18 +2367,71 @@ function getClientScript(ctx) {
         if (p.y < 0) p.y = pCanvas.height;
         if (p.y > pCanvas.height) p.y = 0;
 
-        const glow = isRunning ? p.size * 3 : p.size * 1.5;
+        // A larger, fainter disc stands in for the old shadowBlur glow.
+        pCtx.fillStyle = 'rgba(' + rgb + ',' + (alpha * 0.25) + ')';
+        pCtx.beginPath();
+        pCtx.arc(p.x, p.y, isRunning ? p.size * 3 : p.size * 2, 0, Math.PI * 2);
+        pCtx.fill();
+        pCtx.fillStyle = 'rgba(' + rgb + ',' + alpha + ')';
         pCtx.beginPath();
         pCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        pCtx.fillStyle = 'rgba(' + baseColor.join(',') + ',' + Math.max(0, pulseAlpha) + ')';
-        pCtx.shadowColor = 'rgba(' + baseColor.join(',') + ',0.5)';
-        pCtx.shadowBlur = glow;
         pCtx.fill();
-        pCtx.shadowBlur = 0;
       }
-      requestAnimationFrame(animateParticles);
     }
-    animateParticles();
+
+    function particlesShouldRun() {
+      return particlesEnabled && particleWindowFocused && document.visibilityState === 'visible';
+    }
+
+    function animateParticles(now) {
+      particleRaf = 0;
+      if (!particlesShouldRun()) return;
+      particleRaf = requestAnimationFrame(animateParticles);
+      // Draws are due every PARTICLE_FRAME_MS on a running schedule (2 ms of
+      // slack for frame jitter), so any refresh rate averages 30 a second.
+      if (particleNextDue && now < particleNextDue - 2) return;
+      const step = particleLastFrame ? Math.min((now - particleLastFrame) / PARTICLE_BASE_FRAME_MS, 4) : 1;
+      particleNextDue = (particleNextDue && now - particleNextDue < PARTICLE_FRAME_MS)
+        ? particleNextDue + PARTICLE_FRAME_MS
+        : now + PARTICLE_FRAME_MS; // first draw, or fell behind: restart the schedule
+      particleLastFrame = now;
+      drawParticles(step);
+    }
+
+    // One loop at most: every start goes through here.
+    function startParticles() {
+      if (particleRaf || !particlesShouldRun()) return;
+      particleLastFrame = 0;
+      particleNextDue = 0;
+      particleRaf = requestAnimationFrame(animateParticles);
+    }
+
+    function stopParticles() {
+      if (particleRaf) { cancelAnimationFrame(particleRaf); particleRaf = 0; }
+    }
+
+    function setParticlesEnabled(on) {
+      particlesEnabled = on;
+      pCanvas.style.display = on ? 'block' : 'none';
+      setParticles.classList.toggle('on', on);
+      document.getElementById('ctx-particles').innerHTML = (on ? T.ctxParticlesOff : T.ctxParticlesOn) + '<span class="shortcut">&#x2728;</span>';
+      if (on) {
+        startParticles();
+      } else {
+        stopParticles();
+        pCtx.clearRect(0, 0, pCanvas.width, pCanvas.height);
+      }
+    }
+
+    // Focus leaves the panel (editor, another tab, another app) or the tab is
+    // hidden: stop drawing. It picks up again when the panel is back.
+    window.addEventListener('focus', () => { particleWindowFocused = true; startParticles(); });
+    window.addEventListener('blur', () => { particleWindowFocused = false; stopParticles(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') startParticles();
+      else stopParticles();
+    });
+    startParticles();
 
     // Sync particle state with terminal state
     const origUpdateState = updateState;

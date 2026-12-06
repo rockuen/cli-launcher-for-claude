@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.35.0] - 2026-12-06
+
+Tabs stop burning CPU on effects: the particle background is off by default and much lighter when on, and the running glow no longer pulses.
+
+### Changed
+- **The background particle effect is off by default** (`claudeCodeLauncher.particlesEnabled` now defaults to `false`). On an idle tab it took about a fifth of a CPU core, measured on one desktop: 24% of a core with particles, 2% without, almost all of it the editor's GPU and renderer processes redrawing a blurred shadow per particle 60 times a second. An explicit `true` in your settings keeps it on.
+- **When on, particles are much lighter.** They draw 30 frames a second on any refresh rate (on a running schedule, keeping their speed), without `shadowBlur` (a second, fainter disc gives the halo), and only while the tab has focus and is visible: moving to the editor, another tab or another app stops the loop, and it picks up again when you come back. A tab restored without focus waits until you click into it. Starting it twice can no longer run two loops.
+- **The running glow is steady.** The panel border used to pulse with an endless 2 s `box-shadow` animation while an agent worked, which repaints the whole panel every frame; in a browser mock-up of the panel that cost about 47% of a core per visible tab, against nearly nothing for a still glow. The border now stays lit (a 14 px glow in the same yellow, easing in over 0.5 s) for as long as the agent works.
+
+### Fixed
+- Changing `particlesEnabled` (the Settings toggle, `settings.json`, a settings import) now reaches open tabs at once. Before, the value was read only when a tab opened, so turning particles off left every open tab animating until it was reopened.
+- The right-click menu started out saying "Particles Off" even when particles were off.
+
+### Tests
+- `panelEffectsCpu.test.ts` (17): the particle block of the rendered webview script run against a fake canvas, document and `requestAnimationFrame` — off by default and for any value but `true`; 30 draws a second at 60 Hz, 29–31 at 75, 120 and 144 Hz and on a jittery 60 Hz; the same distance travelled per second at 30 fps; blur and a hidden tab stopping the loop, focus and visibility resuming it; a tab opened without focus waiting for it; the focus event counting before `document.hasFocus()` catches up; a single loop however often it is started; turning it off clearing the canvas and flipping the menu and the toggle; the webview's `particles-setting` branch run against the same fake; the default in `package.json` and `createPanel`; in the source, the open-tab setting listener and its own `onDidDispose` registered before the agent starts (so a failed start does not leave it behind); the menu and toggle in the first render; the script parsing for five agents and every setting; and no repeating animation on any panel rule, with the running glow a 14 px shadow that eases in.
+- Checked in Microsoft Edge (headless, real xterm) against the rendered webview HTML of 3.34.0 and of this release: particles ran at 30 fps, stopped on blur (no draws) and resumed on focus; a `particles-setting` message turned them off and on with the menu and toggle following; the running glow had no animation. CPU of the whole browser for one panel, one core = 100%: an agent working (running glow, particles on in 3.34.0) 21.8% → 5.2% with the new defaults (10.4% with particles turned on); idle 14.6% → 1.3%.
+
 ## [3.34.0] - 2026-12-04
 
 Antigravity tabs get the reader and keep their own conversation across restarts, and the Antigravity session list shows each conversation once, with its own title and folder.

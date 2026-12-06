@@ -2,7 +2,7 @@
   "name": "cli-launcher-for-claude",
   "displayName": "CLI Launcher for Claude, Codex, Gajae, Grok, Kiro, Antigravity & Chief",
   "description": "Run Claude Code, Codex, Gajae (gjc), Grok, Kiro, Antigravity, and Chief agents in a webview tab with status icons, session management, per-agent reader panes, and rich terminal features.",
-  "version": "3.34.0",
+  "version": "3.35.0",
   "publisher": "rockuen",
   "license": "MIT",
   "repository": {
@@ -1240,8 +1240,8 @@
         },
         "claudeCodeLauncher.particlesEnabled": {
           "type": "boolean",
-          "default": true,
-          "description": "Enable background particle effects."
+          "default": false,
+          "description": "Show the background particle effect behind the terminal. Off by default: it redraws the panel continuously (only while the panel has focus and is visible), which costs CPU and GPU on slower machines. Applies to open tabs at once."
         },
         "claudeCodeLauncher.claude.effort": {
           "type": "string",

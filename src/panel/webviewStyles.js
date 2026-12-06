@@ -23,11 +23,6 @@ function getStyles(ctx) {
         transform: translateY(0) scale(1);
       }
     }
-    @keyframes glow-pulse {
-      0%   { box-shadow: 0 0 8px var(--glow-color), 0 4px 24px rgba(0,0,0,0.3); }
-      50%  { box-shadow: 0 0 20px var(--glow-color), 0 4px 24px rgba(0,0,0,0.3); }
-      100% { box-shadow: 0 0 8px var(--glow-color), 0 4px 24px rgba(0,0,0,0.3); }
-    }
     @keyframes glow-fade-in {
       from { box-shadow: 0 4px 24px rgba(0,0,0,0.3); }
       to   { box-shadow: 0 0 12px var(--glow-color), 0 4px 24px rgba(0,0,0,0.3); }
@@ -49,13 +44,17 @@ function getStyles(ctx) {
       flex-direction: column;
       position: relative;
       --glow-color: transparent;
-      transition: border-color 0.5s;
+      transition: border-color 0.5s, box-shadow 0.5s;
       animation: entrance-slide 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
+    /* v3.35.0: a steady glow while running. The old 2 s box-shadow pulse
+       repainted the whole panel every frame for as long as the agent worked
+       (~47% of a core per visible tab, measured; a still glow is ~0). */
     #terminal-wrapper.glow-running {
       --glow-color: rgba(232, 163, 23, 0.5);
       border-color: rgba(232, 163, 23, 0.4);
-      animation: glow-pulse 2s ease-in-out infinite;
+      box-shadow: 0 0 14px var(--glow-color), 0 4px 24px rgba(0,0,0,0.3);
+      animation: none;
     }
     #terminal-wrapper.glow-done, #terminal-wrapper.glow-needs-attention {
       --glow-color: rgba(76, 175, 80, 0.5);

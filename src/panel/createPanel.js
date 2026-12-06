@@ -522,7 +522,7 @@ function createPanel(context, extensionPath, session, opts) {
   const fontFamily = config.get('defaultFontFamily', '"D2Coding", "D2Coding ligature", Consolas, monospace');
   const defaultTheme = config.get('defaultTheme', 'default');
   const soundEnabled = config.get('soundEnabled', true);
-  const particlesEnabled = config.get('particlesEnabled', true);
+  const particlesEnabled = config.get('particlesEnabled', false);
   const autoEffortMax = config.get('autoEffortMax', false);
   // A tab opened for outside text (browser bridge) can be held to normal
   // permission prompts whatever the agent's trust settings say. It sticks to
@@ -595,6 +595,18 @@ function createPanel(context, extensionPath, session, opts) {
   const inputStartOpen = config.get('inputStartOpen', true);
   const settings = { fontFamily, defaultTheme, soundEnabled, particlesEnabled, autoEffortMax, repoSyncEnabled, repoSyncPath, splitLayoutDefault, readerFontSize, terminalMinRows, fileAssociations, pasteToFileThreshold, pasteTableAsMarkdown, defaultBackend, multiplexerLifecycle, splitRatio, inputStartOpen };
   panel.webview.html = getWebviewContent(xtermCssUri, xtermJsUri, fitAddonUri, webLinksAddonUri, searchAddonUri, isDark, fontSize, tabTitle, initialMemo, customButtons, T, settings, customSlashCommands, splitRatio, renderWelcome(), splitLayoutDefault, extraSlashes, agent);
+
+  // v3.35.0: the particle setting is read above once per tab; when it changes
+  // later, tell this tab so it follows without being reopened. Its own
+  // onDidDispose, registered here, so the listener goes with the panel also
+  // when the agent fails to start below (that path disposes the panel and
+  // returns before the main onDidDispose is registered).
+  const particlesConfigSub = vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration('claudeCodeLauncher.particlesEnabled')) return;
+    const enabled = vscode.workspace.getConfiguration('claudeCodeLauncher').get('particlesEnabled', false) === true;
+    try { panel.webview.postMessage({ type: 'particles-setting', enabled }); } catch (_) {}
+  });
+  panel.onDidDispose(() => { try { particlesConfigSub.dispose(); } catch (_) {} });
 
   // Spawn CLI — agent-aware (PoC: 'claude' default, 'kiro' opt-in via settings)
   // opts.agent takes priority so handoff can force the opposite backend.

@@ -174,7 +174,7 @@ ${agent === 'chief' ? `
       </div>
       <div class="settings-row">
         <label>${T.ctxParticlesOff.replace(/끄기|Off/i, '')}</label>
-        <div class="settings-toggle ${settings.particlesEnabled !== false ? 'on' : ''}" id="set-particles"></div>
+        <div class="settings-toggle ${settings.particlesEnabled === true ? 'on' : ''}" id="set-particles"></div>
       </div>
       <div class="settings-row">
         <label title="Show the markdown reader pane above the terminal by default in new tabs. Each tab has a 👁 toggle in the toolbar that flips this for that tab only.">Split Layout (Default)</label>
@@ -270,7 +270,7 @@ ${agent === 'chief' ? `
       <div class="ctx-sep"></div>
       <div class="ctx-item" data-action="edit-memo">${T.ctxEditMemo}<span class="shortcut">&#x1F4DD;</span></div>
       <div class="ctx-item" data-action="change-theme">${T.ctxChangeTheme}<span class="shortcut">&#x1F3A8;</span></div>
-      <div class="ctx-item" data-action="toggle-particles" id="ctx-particles">${T.ctxParticlesOff}<span class="shortcut">&#x2728;</span></div>
+      <div class="ctx-item" data-action="toggle-particles" id="ctx-particles">${settings.particlesEnabled === true ? T.ctxParticlesOff : T.ctxParticlesOn}<span class="shortcut">&#x2728;</span></div>
       <div class="ctx-item" data-action="toggle-sound" id="ctx-sound">${T.ctxSoundOff}<span class="shortcut">&#x1F514;</span></div>
       <div style="border-top:1px solid ${isDark ? '#444' : '#ddd'};margin:4px 0;"></div>
       <div class="ctx-item" data-action="settings">Settings<span class="shortcut">&#x2699;</span></div>
