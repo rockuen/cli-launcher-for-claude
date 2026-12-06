@@ -5,7 +5,7 @@
 const { getStyles } = require('./webviewStyles');
 const { getClientScript } = require('./webviewClient');
 
-function getWebviewContent(xtermCssUri, xtermJsUri, fitAddonUri, webLinksAddonUri, searchAddonUri, isDark, fontSize, title, memo, customButtons, T, settings, customSlashCommands, splitRatio, initialReaderBlocks, splitLayoutOn, extraSlashes, agent) {
+function getWebviewContent(xtermCssUri, xtermJsUri, fitAddonUri, webLinksAddonUri, searchAddonUri, isDark, fontSize, title, memo, customButtons, T, settings, customSlashCommands, splitRatio, initialReaderBlocks, splitLayoutOn, extraSlashes, agent, webglAddonUri) {
   const outerBg = isDark ? '#181818' : '#f0f0f0';
   const bg = isDark ? '#1e1e1e' : '#ffffff';
   const fg = isDark ? '#d4d4d4' : '#333333';
@@ -177,6 +177,10 @@ ${agent === 'chief' ? `
         <div class="settings-toggle ${settings.particlesEnabled === true ? 'on' : ''}" id="set-particles"></div>
       </div>
       <div class="settings-row">
+        <label title="Draw the terminal with the GPU (WebGL): less CPU while output streams, while scrolling and while a full-screen TUI redraws. Off = DOM (HTML rows, ClearType text). A tab falls back to DOM on its own without GPU acceleration or when its GPU context is lost.">GPU Renderer (WebGL) <span id="set-webgl-status" style="font-size:9px;opacity:0.6;margin-left:4px;"></span></label>
+        <div class="settings-toggle ${settings.terminalRenderer !== 'dom' ? 'on' : ''}" id="set-webgl"></div>
+      </div>
+      <div class="settings-row">
         <label title="Show the markdown reader pane above the terminal by default in new tabs. Each tab has a 👁 toggle in the toolbar that flips this for that tab only.">Split Layout (Default)</label>
         <div class="settings-toggle ${settings.splitLayoutDefault === true ? 'on' : ''}" id="set-split-layout"></div>
       </div>
@@ -282,7 +286,8 @@ ${agent === 'chief' ? `
   <script src="${fitAddonUri}"></script>
   <script src="${webLinksAddonUri}"></script>
   <script src="${searchAddonUri}"></script>
-  <script>${getClientScript({ T, settings, fontSize, bg, fg, cursor, border, outerBg, statusGray, isDark, memo, customButtons, customSlashCommands, splitRatio, splitLayoutOn, extraSlashes, agent })}</script>
+${webglAddonUri ? `  <script src="${webglAddonUri}"></script>
+` : ''}  <script>${getClientScript({ T, settings, fontSize, bg, fg, cursor, border, outerBg, statusGray, isDark, memo, customButtons, customSlashCommands, splitRatio, splitLayoutOn, extraSlashes, agent })}</script>
 </body>
 </html>`;
 }

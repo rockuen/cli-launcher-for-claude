@@ -206,6 +206,7 @@ function routeWebviewMessage(msg, ctx) {
         defaultFontFamily: cfg.get('defaultFontFamily'),
         soundEnabled: cfg.get('soundEnabled'),
         particlesEnabled: cfg.get('particlesEnabled'),
+        terminalRenderer: cfg.get('terminalRenderer'),
         customButtons: cfg.get('customButtons'),
         customSlashCommands: cfg.get('customSlashCommands'),
       };
@@ -233,7 +234,7 @@ function routeWebviewMessage(msg, ctx) {
           const text = fs.readFileSync(uris[0].fsPath, 'utf8');
           const data = JSON.parse(text);
           const cfg = vscode.workspace.getConfiguration('claudeCodeLauncher');
-          const keys = ['defaultTheme','defaultFontSize','defaultFontFamily','soundEnabled','particlesEnabled','customButtons','customSlashCommands'];
+          const keys = ['defaultTheme','defaultFontSize','defaultFontFamily','soundEnabled','particlesEnabled','terminalRenderer','customButtons','customSlashCommands'];
           for (const k of keys) {
             if (data[k] !== undefined) cfg.update(k, data[k], true);
           }

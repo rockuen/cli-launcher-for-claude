@@ -271,7 +271,7 @@ test('the setting defaults to false in package.json and createPanel', () => {
 
 test('createPanel tells an open tab when the setting changes and drops the listener with the panel (source)', () => {
   const createPanel = fs.readFileSync(path.join(process.cwd(), 'src/panel/createPanel.js'), 'utf8');
-  const start = createPanel.indexOf('const particlesConfigSub = vscode.workspace.onDidChangeConfiguration(');
+  const start = createPanel.indexOf('const panelConfigSub = vscode.workspace.onDidChangeConfiguration(');
   assert.notEqual(start, -1);
   const blockEnd = createPanel.indexOf('\n  });', start) + 6; // the listener's own closing line (LF or CRLF)
   const block = createPanel.slice(start, blockEnd);
@@ -279,7 +279,7 @@ test('createPanel tells an open tab when the setting changes and drops the liste
   assert.ok(block.includes("type: 'particles-setting'"));
   // Disposed by its own onDidDispose right after it, i.e. before the agent is
   // spawned: the failed-start path disposes the panel and returns early.
-  const own = createPanel.indexOf('panel.onDidDispose(() => { try { particlesConfigSub.dispose(); } catch (_) {} });', blockEnd);
+  const own = createPanel.indexOf('panel.onDidDispose(() => { try { panelConfigSub.dispose(); } catch (_) {} });', blockEnd);
   assert.ok(own > blockEnd && own - blockEnd < 20, 'own onDidDispose follows the listener');
   assert.ok(own < createPanel.indexOf('// Spawn CLI', start), 'registered before the agent starts');
 });

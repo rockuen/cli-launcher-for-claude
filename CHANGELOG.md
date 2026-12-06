@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.36.0] - 2026-12-07
+
+The terminal draws with the GPU: streaming output takes less than half the CPU it did.
+
+### Added
+- **GPU renderer (WebGL), on by default.** xterm's DOM renderer lays out and repaints HTML rows on every change, which is where the CPU goes while an agent streams output, while you scroll, and while a full-screen TUI redraws. Tabs now draw through the WebGL addon (`xterm-addon-webgl` 0.16, the release that matches xterm 5.3), from a glyph texture on the GPU. Measured in Microsoft Edge on one desktop (RTX 3080), the whole browser for one panel, one core = 100%: fast streaming output (about 375 lines a second) 51.6% → 22.0%; a full-screen TUI redrawing every row 20 times a second 11.6% → 6.5%; GPU use about the same (around 1%).
+- Setting `claudeCodeLauncher.terminalRenderer`: `webgl` (default) or `dom` (the renderer before this release), and a **GPU Renderer (WebGL)** toggle in the tab's Settings, with the renderer actually in use next to it (`active`, or `DOM:` and the reason). A change applies to open tabs at once.
+
+### Changed
+- **Text looks a little different with WebGL.** Glyphs are smoothed in grayscale instead of ClearType, so small fonts can look slightly heavier or thinner, and cells follow the font's own advance: with D2Coding at 11 px a line held 83 columns where DOM fitted 76 in the same width. Switch the toggle off (or set `dom`) to keep the old look.
+
+### Fallbacks
+- A tab stays on DOM where WebGL would be software-rendered and slower than DOM: no hardware WebGL2 context with `failIfMajorPerformanceCaveat`, or a renderer named SwiftShader, llvmpipe, softpipe or Microsoft Basic Render Driver. Checked in Edge with `--disable-gpu` (Basic Render Driver) and with SwiftShader forced (which passes the caveat check and is caught by name). The probe's context is released at once.
+- When a tab's GPU context is lost — too many WebGL tabs at once, sleep and resume, a driver reset — that tab goes back to DOM, refits, and tells the agent's terminal if the grid changed. It tries WebGL again the next time the tab is shown, twice at most, so a GPU that keeps dropping it settles on DOM. Turning the setting off and on again also retries.
+- If loading the addon fails after the probe passed, the half-loaded addon is disposed.
+- Switching renderers keeps the view at the bottom if it was there, and leaves it where it is if you were reading history.
+- The redraw button (↻ / `Ctrl+Shift+R`) also rebuilds the WebGL glyph texture, so garbled glyphs can be cleared the same way as stale rows.
+- Settings export and import include `terminalRenderer`.
+
+### Tests
+- `terminalRenderer.test.ts` (16): the renderer block of the rendered webview script run against a fake xterm, WebglAddon, canvas and document — WebGL by default on a GPU with the probe asking `failIfMajorPerformanceCaveat` and released; DOM without a hardware context and with SwiftShader, saying why; `dom` making no probe; any other value meaning `webgl`; the addon missing, its constructor throwing, and `loadAddon` throwing (the addon disposed); a lost context going back to DOM with a refit and a `resize` to the PTY, retried when the tab is shown again at most twice, and no retry for a tab on DOM for another reason; switching keeping the bottom pinned and posting `resize` only when the grid changed; one addon at a time; the `renderer-setting` message branch; the switch refitting through `refitTerminal` (no new `fit()` call site, so `terminalScroll.test.ts`'s bottom-restore rule holds); the defaults, dependency, URI, open-tab listener, toggle save, redraw atlas rebuild and settings export/import in the source; the script tag and the toggle in the page.
+- Checked in Microsoft Edge with a GPU (headed and headless) against the rendered webview HTML: WebGL active (canvas, no DOM rows) by default, DOM with `dom`, live switching both ways from a `renderer-setting` message.
+
 ## [3.35.0] - 2026-12-06
 
 Tabs stop burning CPU on effects: the particle background is off by default and much lighter when on, and the running glow no longer pulses.

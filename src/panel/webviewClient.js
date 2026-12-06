@@ -123,6 +123,109 @@ function getClientScript(ctx) {
     // and keeps Claude's input naturally at the pane bottom.)
     fitAddon.fit();
 
+    // Terminal renderer (v3.36.0). xterm's default DOM renderer lays out and
+    // repaints HTML rows on every change — that is the CPU an agent's
+    // streaming output, scrolling and full-screen TUI redraws cost. The WebGL
+    // addon draws glyphs from a GPU texture instead. Setting terminalRenderer:
+    // 'webgl' (default) or 'dom'. A tab stays on DOM where WebGL would be
+    // software-rendered (no GPU acceleration: slower than DOM) and goes back
+    // to DOM when its GPU context is lost (too many WebGL tabs, sleep/resume,
+    // a driver reset).
+    let rendererSetting = SETTINGS.terminalRenderer === 'dom' ? 'dom' : 'webgl';
+    let rendererActive = 'dom';
+    let rendererNote = '';
+    let webglAddon = null;
+    let webglLosses = 0; // contexts this tab has lost; retried while <= 2
+
+    // A hardware WebGL2 context, or false. failIfMajorPerformanceCaveat makes
+    // Chromium refuse a software one; the renderer string catches the rest.
+    function webglIsHardware() {
+      try {
+        const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+        if (!gl) return false;
+        let software = false;
+        const info = gl.getExtension('WEBGL_debug_renderer_info');
+        if (info) software = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || ''));
+        const lose = gl.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext(); // give the probe's context back at once
+        return !software;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function enableWebglRenderer() {
+      if (webglAddon) return;
+      if (typeof WebglAddon === 'undefined' || !WebglAddon.WebglAddon) { rendererNote = 'addon not loaded'; return; }
+      if (!webglIsHardware()) { rendererNote = 'no GPU acceleration'; return; }
+      let addon = null;
+      try {
+        addon = new WebglAddon.WebglAddon();
+        addon.onContextLoss(() => {
+          webglLosses++;
+          disableWebglRenderer('GPU context lost');
+          afterRendererChange();
+        });
+        term.loadAddon(addon);
+        webglAddon = addon;
+        rendererActive = 'webgl';
+        rendererNote = '';
+      } catch (e) {
+        // xterm keeps an addon whose activate() threw: dispose it so its
+        // canvases and listeners go.
+        if (addon) { try { addon.dispose(); } catch (_) {} }
+        rendererNote = 'WebGL failed: ' + (e && e.message ? e.message : String(e));
+      }
+    }
+
+    function disableWebglRenderer(note) {
+      if (webglAddon) { try { webglAddon.dispose(); } catch (_) {} } // xterm returns to DOM
+      webglAddon = null;
+      rendererActive = 'dom';
+      rendererNote = note || '';
+    }
+
+    function updateRendererLabel() {
+      const toggle = document.getElementById('set-webgl');
+      const status = document.getElementById('set-webgl-status');
+      if (toggle) toggle.classList.toggle('on', rendererSetting === 'webgl');
+      if (status) status.textContent = rendererActive === 'webgl' ? 'active' : (rendererSetting === 'webgl' ? 'DOM: ' + (rendererNote || 'not active') : '');
+    }
+
+    // The renderers measure a cell differently: refit (refitTerminal keeps the
+    // view at the bottom only if it was there) and tell the PTY when the grid
+    // changed.
+    function afterRendererChange() {
+      updateRendererLabel();
+      const cols = term.cols, rows = term.rows;
+      refitTerminal();
+      if (term.cols !== cols || term.rows !== rows) {
+        vscode.postMessage({ type: 'resize', cols: term.cols, rows: term.rows });
+      }
+      console.log('[CLI Launcher] terminal renderer: ' + rendererActive + (rendererNote ? ' (' + rendererNote + ')' : ''));
+    }
+
+    function applyRendererSetting(renderer) {
+      rendererSetting = renderer === 'dom' ? 'dom' : 'webgl';
+      const before = rendererActive;
+      if (rendererSetting === 'dom') disableWebglRenderer('');
+      else enableWebglRenderer();
+      if (rendererActive !== before) afterRendererChange();
+      else updateRendererLabel();
+    }
+
+    // A lost context (a long resume, a driver reset) is retried when the tab
+    // is shown again, twice at most so a GPU that keeps dropping it settles on DOM.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (rendererSetting !== 'webgl' || rendererActive !== 'dom' || rendererNote !== 'GPU context lost') return;
+      if (webglLosses > 2) return;
+      applyRendererSetting('webgl');
+    });
+
+    applyRendererSetting(rendererSetting);
+    // End terminal renderer.
+
     // Terminal panes follow the live bottom only while the viewport is already
     // parked there: scroll up to pause the follow, scroll back down to resume.
     // Until v3.23.1 this was a hard pin (PIN_TERMINAL_TO_BOTTOM), so every PTY
@@ -244,6 +347,9 @@ function getClientScript(ctx) {
     // Client side repaints xterm; extension side toggles the PTY size so
     // Claude CLI receives two SIGWINCH signals and redraws from scratch.
     function redrawScreen() {
+      // v3.36.0: under WebGL, garbled glyphs live in the addon's texture
+      // atlas, which term.refresh() reuses — rebuild it.
+      if (webglAddon) { try { webglAddon.clearTextureAtlas(); } catch (_) {} }
       try { term.refresh(0, term.rows - 1); } catch (_) {}
       vscode.postMessage({ type: 'redraw-screen' });
       showToast(T.redrawToast);
@@ -948,6 +1054,13 @@ function getClientScript(ctx) {
       vscode.postMessage({ type: 'save-setting', key: 'particlesEnabled', value: particlesEnabled });
     });
 
+    // v3.36.0: GPU renderer toggle. Applied here at once; the saved setting
+    // then reaches the other tabs through 'renderer-setting'.
+    document.getElementById('set-webgl').addEventListener('click', () => {
+      applyRendererSetting(rendererSetting === 'webgl' ? 'dom' : 'webgl');
+      vscode.postMessage({ type: 'save-setting', key: 'terminalRenderer', value: rendererSetting });
+    });
+
     // Tab memo
     const memoEl = document.getElementById('toolbar-memo');
     let currentMemo = \`${memo ? memo.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$') : ''}\`;
@@ -1233,6 +1346,10 @@ function getClientScript(ctx) {
       // settings.json, an import) — follow it without reopening the tab.
       if (msg.type === 'particles-setting') {
         if ((msg.enabled === true) !== particlesEnabled) setParticlesEnabled(msg.enabled === true);
+      }
+      // v3.36.0: claudeCodeLauncher.terminalRenderer changed.
+      if (msg.type === 'renderer-setting') {
+        applyRendererSetting(msg.renderer === 'dom' ? 'dom' : 'webgl');
       }
       if (msg.type === 'title-updated') {
         document.getElementById('toolbar-title').textContent = msg.title;

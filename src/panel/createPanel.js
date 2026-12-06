@@ -523,6 +523,7 @@ function createPanel(context, extensionPath, session, opts) {
   const defaultTheme = config.get('defaultTheme', 'default');
   const soundEnabled = config.get('soundEnabled', true);
   const particlesEnabled = config.get('particlesEnabled', false);
+  const terminalRenderer = config.get('terminalRenderer', 'webgl') === 'dom' ? 'dom' : 'webgl';
   const autoEffortMax = config.get('autoEffortMax', false);
   // A tab opened for outside text (browser bridge) can be held to normal
   // permission prompts whatever the agent's trust settings say. It sticks to
@@ -560,6 +561,11 @@ function createPanel(context, extensionPath, session, opts) {
   const searchAddonUri = panel.webview.asWebviewUri(
     vscode.Uri.file(path.join(extensionPath, 'node_modules', 'xterm-addon-search', 'lib', 'xterm-addon-search.js'))
   );
+  // v3.36.0: GPU renderer, loaded in every tab so switching the setting applies
+  // to open tabs; the webview decides whether to use it (terminalRenderer).
+  const webglAddonUri = panel.webview.asWebviewUri(
+    vscode.Uri.file(path.join(extensionPath, 'node_modules', 'xterm-addon-webgl', 'lib', 'xterm-addon-webgl.js'))
+  );
 
   const isDark = vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
     || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast;
@@ -593,20 +599,27 @@ function createPanel(context, extensionPath, session, opts) {
   // read its initial value and re-sync when the user reopens the modal
   // after a drag/keyboard adjustment.
   const inputStartOpen = config.get('inputStartOpen', true);
-  const settings = { fontFamily, defaultTheme, soundEnabled, particlesEnabled, autoEffortMax, repoSyncEnabled, repoSyncPath, splitLayoutDefault, readerFontSize, terminalMinRows, fileAssociations, pasteToFileThreshold, pasteTableAsMarkdown, defaultBackend, multiplexerLifecycle, splitRatio, inputStartOpen };
-  panel.webview.html = getWebviewContent(xtermCssUri, xtermJsUri, fitAddonUri, webLinksAddonUri, searchAddonUri, isDark, fontSize, tabTitle, initialMemo, customButtons, T, settings, customSlashCommands, splitRatio, renderWelcome(), splitLayoutDefault, extraSlashes, agent);
+  const settings = { fontFamily, defaultTheme, soundEnabled, particlesEnabled, terminalRenderer, autoEffortMax, repoSyncEnabled, repoSyncPath, splitLayoutDefault, readerFontSize, terminalMinRows, fileAssociations, pasteToFileThreshold, pasteTableAsMarkdown, defaultBackend, multiplexerLifecycle, splitRatio, inputStartOpen };
+  panel.webview.html = getWebviewContent(xtermCssUri, xtermJsUri, fitAddonUri, webLinksAddonUri, searchAddonUri, isDark, fontSize, tabTitle, initialMemo, customButtons, T, settings, customSlashCommands, splitRatio, renderWelcome(), splitLayoutDefault, extraSlashes, agent, webglAddonUri);
 
   // v3.35.0: the particle setting is read above once per tab; when it changes
   // later, tell this tab so it follows without being reopened. Its own
   // onDidDispose, registered here, so the listener goes with the panel also
   // when the agent fails to start below (that path disposes the panel and
   // returns before the main onDidDispose is registered).
-  const particlesConfigSub = vscode.workspace.onDidChangeConfiguration((e) => {
-    if (!e.affectsConfiguration('claudeCodeLauncher.particlesEnabled')) return;
-    const enabled = vscode.workspace.getConfiguration('claudeCodeLauncher').get('particlesEnabled', false) === true;
-    try { panel.webview.postMessage({ type: 'particles-setting', enabled }); } catch (_) {}
+  // v3.36.0: the terminal renderer follows the same way.
+  const panelConfigSub = vscode.workspace.onDidChangeConfiguration((e) => {
+    const cfg = vscode.workspace.getConfiguration('claudeCodeLauncher');
+    if (e.affectsConfiguration('claudeCodeLauncher.particlesEnabled')) {
+      const enabled = cfg.get('particlesEnabled', false) === true;
+      try { panel.webview.postMessage({ type: 'particles-setting', enabled }); } catch (_) {}
+    }
+    if (e.affectsConfiguration('claudeCodeLauncher.terminalRenderer')) {
+      const renderer = cfg.get('terminalRenderer', 'webgl') === 'dom' ? 'dom' : 'webgl';
+      try { panel.webview.postMessage({ type: 'renderer-setting', renderer }); } catch (_) {}
+    }
   });
-  panel.onDidDispose(() => { try { particlesConfigSub.dispose(); } catch (_) {} });
+  panel.onDidDispose(() => { try { panelConfigSub.dispose(); } catch (_) {} });
 
   // Spawn CLI — agent-aware (PoC: 'claude' default, 'kiro' opt-in via settings)
   // opts.agent takes priority so handoff can force the opposite backend.

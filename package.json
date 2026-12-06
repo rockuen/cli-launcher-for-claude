@@ -2,7 +2,7 @@
   "name": "cli-launcher-for-claude",
   "displayName": "CLI Launcher for Claude, Codex, Gajae, Grok, Kiro, Antigravity & Chief",
   "description": "Run Claude Code, Codex, Gajae (gjc), Grok, Kiro, Antigravity, and Chief agents in a webview tab with status icons, session management, per-agent reader panes, and rich terminal features.",
-  "version": "3.35.0",
+  "version": "3.36.0",
   "publisher": "rockuen",
   "license": "MIT",
   "repository": {
@@ -1243,6 +1243,19 @@
           "default": false,
           "description": "Show the background particle effect behind the terminal. Off by default: it redraws the panel continuously (only while the panel has focus and is visible), which costs CPU and GPU on slower machines. Applies to open tabs at once."
         },
+        "claudeCodeLauncher.terminalRenderer": {
+          "type": "string",
+          "enum": [
+            "webgl",
+            "dom"
+          ],
+          "enumDescriptions": [
+            "GPU (WebGL): draws glyphs from a GPU texture, so streaming output, scrolling and full-screen TUI redraws cost much less CPU. A tab falls back to DOM on its own where WebGL would be software-rendered (no GPU acceleration) or when its GPU context is lost (many tabs, sleep/resume, a driver reset).",
+            "DOM: HTML rows, the renderer before 3.36.0. Text uses the system's ClearType smoothing; every change is laid out and repainted by the browser."
+          ],
+          "default": "webgl",
+          "description": "How the terminal is drawn. WebGL uses less CPU while output changes; text is smoothed in grayscale, so small fonts can look slightly thinner than with DOM. Applies to open tabs at once."
+        },
         "claudeCodeLauncher.claude.effort": {
           "type": "string",
           "enum": [
@@ -1767,7 +1780,8 @@
     "xterm": "^5.3.0",
     "xterm-addon-fit": "^0.8.0",
     "xterm-addon-search": "^0.13.0",
-    "xterm-addon-web-links": "^0.9.0"
+    "xterm-addon-web-links": "^0.9.0",
+    "xterm-addon-webgl": "^0.16.0"
   },
   "scripts": {
     "vscode:prepublish": "npm run build",
